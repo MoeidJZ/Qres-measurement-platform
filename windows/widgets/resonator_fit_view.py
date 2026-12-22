@@ -101,6 +101,13 @@ class ResonatorFitView(QWidget):
             pass
         exporter.export(path)
 
+    def set_trace_name(self, trace: str):
+        """S-parameter shown on the axes ("S21" or "S43")."""
+        t = trace or "S21"
+        self.mag.setLabel("left", f"|{t}|", units="dB")
+        self.cpl.setLabel("bottom", f"Re {t}")
+        self.cpl.setLabel("left", f"Im {t}")
+
     def set_data(self, freq_hz, mag_db, phase_deg):
         self._freq = np.asarray(freq_hz, float)
         mag = np.asarray(mag_db, float)

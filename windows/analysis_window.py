@@ -9,6 +9,9 @@ time as you drag the frequency range — no re-fit button.
 Hotkeys:  n = next power   p = previous power   s = save (export current fit)
 Fitted values shown include fr, Qi, Qc, Ql, phi and the photon number n_r
 (from the VNA power minus the input attenuation you set).
+
+Runs are listed by chip name. The Chip filter shows the runs of one chip, which
+separates the two chips of a 4-port (S21 / S43) session.
 """
 
 from __future__ import annotations
@@ -44,7 +47,9 @@ class AnalysisWindow(QMainWindow):
         self.export_dir = ""
         self.base_name = ""
         self._loaded: Dict = {}
-        self._runs = []
+        self._all_runs = []         # every run of the database
+        self._runs = []             # the runs shown (one chip or all)
+        self._sparams = {}          # run_id -> "S21" / "S43", where stored
         self._keep_range = False   # once the user sets a range, keep it across powers
         self._last_slider = None    # last frequency slider the user adjusted (for arrow keys)
         self._is_wide = False       # wideband scan (>=10000 pts): show S21, no fit
@@ -69,6 +74,12 @@ class AnalysisWindow(QMainWindow):
 
         # left
         left = QWidget(); L = QVBoxLayout(left); L.setContentsMargins(8, 8, 8, 8)
+        frow = QHBoxLayout()
+        frow.addWidget(QLabel("Chip"))
+        self.cmb_chip = QComboBox(); self.cmb_chip.addItem("All chips", None)
+        self.cmb_chip.currentIndexChanged.connect(lambda *_: self._fill_run_list())
+        frow.addWidget(self.cmb_chip, 1)
+        L.addLayout(frow)
         L.addWidget(QLabel("Runs"))
         self.run_list = QListWidget(); self.run_list.currentRowChanged.connect(self._on_run)
         L.addWidget(self.run_list, 1)
@@ -224,12 +235,32 @@ class AnalysisWindow(QMainWindow):
             return
         self.run_list.clear()
         try:
-            self._runs = aio.list_runs(self.db_path)
+            self._all_runs = aio.list_runs(self.db_path)
         except Exception as ex:
             QMessageBox.critical(self, "Read error", str(ex)); return
+        self._sparams = aio.run_sparameters(self.db_path)
+        chips = sorted({aio.chip_from_name(r["name"]) for r in self._all_runs} - {""})
+        cur = self.cmb_chip.currentData()
+        self.cmb_chip.blockSignals(True)
+        self.cmb_chip.clear(); self.cmb_chip.addItem("All chips", None)
+        for c in chips:
+            self.cmb_chip.addItem(c, c)
+        self.cmb_chip.setCurrentIndex(max(self.cmb_chip.findData(cur), 0) if cur else 0)
+        self.cmb_chip.blockSignals(False)
+        self._fill_run_list()
+
+    def _fill_run_list(self):
+        chip = self.cmb_chip.currentData()
+        self._runs = [r for r in self._all_runs
+                      if chip is None or aio.chip_from_name(r["name"]) == chip]
+        self.run_list.clear()
         for r in self._runs:
             self.run_list.addItem(QListWidgetItem(f"#{r['run_id']}  {r['name']}"))
         self.statusBar().showMessage(f"{len(self._runs)} runs")
+
+    def _sparam(self) -> str:
+        """S-parameter of the loaded run (S21 for runs that don't store it)."""
+        return self._sparams.get(self._loaded.get("run_id"), "S21")
 
     # ------------------------------------------------------------------
     # Selection
@@ -279,6 +310,7 @@ class AnalysisWindow(QMainWindow):
         if not self._loaded:
             return
         pw, freq, mag, phase = self._trace()
+        self.view.set_trace_name(self._sparam())
         self.view.set_data(freq, mag, phase)
         n = int(freq.size)
         self.sl_lo.blockSignals(True); self.sl_hi.blockSignals(True)
@@ -302,10 +334,12 @@ class AnalysisWindow(QMainWindow):
             self.view.set_range_hz(freq[i0], freq[i1], emit=False)
             self._update_range_labels(freq, i0, i1)
         self.lbl_head.setText(f"{self._loaded['name']}  ·  "
-                              + ("single trace" if pw != pw else f"{pw:g} dBm"))
+                              + ("single trace" if pw != pw else f"{pw:g} dBm")
+                              + (f"  ·  {self._sparam()}" if self._loaded.get("run_id")
+                                 in self._sparams else ""))
         if self._is_wide:
             self.view.set_fit({})
-            self.lbl_metrics.setText(f"Wideband scan · {n} points · S21 magnitude "
+            self.lbl_metrics.setText(f"Wideband scan · {n} points · {self._sparam()} magnitude "
                                      "(no fit — use Export data / Export image).")
         else:
             self._refit_live()
@@ -435,10 +469,10 @@ class AnalysisWindow(QMainWindow):
         if not self._loaded:
             return
         import os
-        path = os.path.join(self.export_dir, aio._safe_filename(self._loaded["name"] + "_S21.png"))
+        path = os.path.join(self.export_dir, aio._safe_filename(f"{self._loaded['name']}_{self._sparam()}.png"))
         try:
             self.view.export_magnitude_png(path)
-            self.statusBar().showMessage(f"Saved S21 magnitude image → {path}", 6000)
+            self.statusBar().showMessage(f"Saved {self._sparam()} magnitude image → {path}", 6000)
         except Exception as ex:
             QMessageBox.critical(self, "Image export error", str(ex))
 

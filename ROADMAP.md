@@ -115,6 +115,16 @@ Run: `pip install -r requirements.txt`, drop `Proteox.py`, `MercuryITC.py`,
 - `windows/main_window.py` — analysis step enabled (stays usable while busy);
   Help toolbar tutorials.
 
+## Phase 9 — DONE (4-port VNA, two chips)
+- `core/ports.py` — 2-port / 4-port mode, S21 and S43 branches, chip names, labels.
+- `core/drivers/keysight_pna.py` — `select_branch()`, `KeysightE5080B`, `open_vna()`.
+- `core/measure_workers.py` — every resonator is measured on its own branch, one
+  after the other; the S-parameter is stored in the run metadata.
+- `windows/` — port choice and chip names on the welcome page; one wideband tab per
+  chip; S21-Res n / S43-Res n labels in steps 2 to 5; chip filter in the analysis.
+- `tests/` — all test files moved here, `run_all.py`, 4-port tests on a simulated E5080B.
+- TODO: smoke test on a real E5080B (`tests/hardware/pna_segment_smoke_test.py`).
+
 ## All phases complete ✅
 
 ## Packaging to .exe (Phase 8 preview)

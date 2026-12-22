@@ -5,8 +5,7 @@ real PowerWorker on the simulated PNA. App modules not under test (settings,
 instrument manager, dialogs, theme, analysis_io) are stubbed.
 """
 import os, sys, types, time, warnings
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, ".."); sys.path.insert(0, ".")
+import harness                      # paths, off-screen Qt, temporary folder
 warnings.filterwarnings("ignore")
 import numpy as np
 
@@ -16,7 +15,7 @@ class _Settings:
     def block(self, k): return dict(self.d.get(k, {}))
     def remember(self, k, m): self.d.setdefault(k, {}).update(m)
     def set_list(self, *a, **k): pass
-    def get(self, k, default=None): return default
+    def get(self, k, default=None): return default      # app.num_ports -> 2-port mode
 settings_mod = types.ModuleType("core.settings"); settings_mod.settings = _Settings()
 
 class _IM:
@@ -32,6 +31,7 @@ class _IM:
 im_mod = types.ModuleType("core.instrument_manager"); im_mod.instrument_manager = _IM()
 dialogs_mod = types.ModuleType("windows.dialogs"); dialogs_mod.QualityRunPicker = object
 theme_mod = types.ModuleType("core.theme"); theme_mod.hx = lambda name: "#cdd6f4"
+theme_mod.style_plot = lambda plot: None
 aio_mod = types.ModuleType("core.analysis_io")
 import core
 for name, mod in (("core.settings", settings_mod), ("core.instrument_manager", im_mod),
@@ -60,7 +60,7 @@ def pump(sec):
     while time.time() - t0 < sec:
         app.processEvents(); time.sleep(0.01)
 
-shots = "/tmp/claude-0/gui_shots"; os.makedirs(shots, exist_ok=True)
+shots = harness.tmp("gui_shots"); os.makedirs(shots, exist_ok=True)
 
 # ------------------------------------------------------------------ table / controls
 for cls in (PowerWindow, TemperatureWindow):
@@ -97,7 +97,7 @@ for cls in (PowerWindow, TemperatureWindow):
 # ------------------------------------------------------------------ schedule_io
 from core.schedule_io import save_schedule, load_schedule, load_schedule_options
 import json
-fn = "/tmp/claude-0/sched.json"
+fn = harness.tmp("sched.json")
 save_schedule(fn, [(0, 1, 1000), (-20, 5, 100)], hpd_start_dbm=-20)
 check(load_schedule(fn) == [(0.0, 1, 1000), (-20.0, 5, 100)]
       and load_schedule_options(fn) == {"hpd_start_dbm": -20.0}, "config file keeps the HPD start")
@@ -122,13 +122,12 @@ check(not res_ok and "Linear sweeps at: 0, -10 dBm" in t and "HPD (segment sweep
 print("      ---- warning text ----\n      " + t.replace("\n", "\n      "))
 
 # ------------------------------------------------------------------ full run with the seed-check window
-sys.path.insert(0, "tests")
 from harness import make_pna, FakePNAHandle, Resonator
 from core.drivers.keysight_pna import KeysightN5235A
 from qcodes import Station
 from qcodes.dataset import initialise_or_create_database_at
 from PyQt5.QtCore import Qt
-initialise_or_create_database_at("/tmp/claude-0/gui_run.db")
+initialise_or_create_database_at(harness.tmp("gui_run.db"))
 res = Resonator(kerr_hz_0dbm=120e3)
 lw = res.fr / res.Ql(0)
 def resonator(num, off=0.0):

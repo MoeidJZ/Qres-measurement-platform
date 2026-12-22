@@ -4,7 +4,7 @@ Simulated N5235A, resonator with strong Kerr shift at high power (the 0 dBm
 fit is off by ~+50 % in Qi and ~1.7 linewidths in fr).
 """
 import sys, threading, time, warnings
-sys.path.insert(0, "..")
+import harness                      # paths, settings, temporary folder
 warnings.filterwarnings("ignore")
 import numpy as np
 from qcodes import Station
@@ -24,7 +24,7 @@ class FakeIM:
         self.pna = pna; self.station = Station(pna); self.sample_name = "chipA_sim"
     def label_temperature_k(self): return 0.02
 
-initialise_or_create_database_at("/tmp/claude-0/hpd_threshold.db")
+initialise_or_create_database_at(harness.tmp("hpd_threshold.db"))
 res = Resonator(kerr_hz_0dbm=120e3)
 lw = res.fr / res.Ql(0)
 r0 = {"num": 1, "chip": "chipA", "center_hz": res.fr,

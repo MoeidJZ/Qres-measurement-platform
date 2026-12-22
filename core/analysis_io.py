@@ -55,6 +55,29 @@ def list_runs(db_path: str) -> List[Dict]:
     return runs
 
 
+def run_sparameters(db_path: str) -> Dict[int, str]:
+    """
+    {run_id: "S21" | "S43"} for the runs that store it. Runs measured before
+    4-port support have no such entry. Read-only sqlite query, like list_runs.
+    """
+    uri = f"file:{os.path.abspath(db_path)}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=5)
+    except Exception:
+        return {}
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+        if "s_parameter" not in cols:
+            return {}
+        return {int(i): str(s) for i, s in conn.execute(
+            "SELECT run_id, s_parameter FROM runs WHERE s_parameter IS NOT NULL")}
+    except Exception:
+        logger.exception("Failed to read the S-parameters of the runs in %s", db_path)
+        return {}
+    finally:
+        conn.close()
+
+
 # ---------------------------------------------------------------------------
 # Run loading (qcodes)
 # ---------------------------------------------------------------------------
@@ -98,12 +121,14 @@ def load_run(db_path: str, run_id: int) -> Dict:
     pdata, name = _load_parameter_data(db_path, run_id)
 
     # ---- SPD multi-power layout (shared frequency axis) ------------
-    if "pna_tr1_magnitude" in pdata:
-        block = pdata["pna_tr1_magnitude"]
+    mag_name = next((k for k in pdata if re.fullmatch(r"pna_tr\d+_magnitude", k)), None)
+    if mag_name:
+        block = pdata[mag_name]
+        phase_name = mag_name.replace("_magnitude", "_phase")
         powers = np.atleast_2d(block["pna_power"])[:, 0]
-        mag = np.atleast_2d(block["pna_tr1_magnitude"])
+        mag = np.atleast_2d(block[mag_name])
         freq = np.atleast_2d(block["pna_frequency_axis"])[0, :]
-        phase = np.atleast_2d(pdata["pna_tr1_phase"]["pna_tr1_phase"])
+        phase = np.atleast_2d(pdata[phase_name][phase_name])
         freqs = np.tile(np.asarray(freq, float), (mag.shape[0], 1))
         return {"kind": "spd", "name": name, "powers": [float(p) for p in powers],
                 "freq": np.asarray(freq, float), "freqs": freqs,
@@ -186,11 +211,20 @@ def iter_traces(loaded: Dict):
 # Name parsing -> resonator / temperature / power tags
 # ---------------------------------------------------------------------------
 
+def chip_from_name(name: str) -> str:
+    """Chip name of a run: the part before ``_Res<n>_`` or ``_Wide_``."""
+    name = name or ""
+    for mark in ("_Res", "_Wide_"):
+        if mark in name:
+            return name.split(mark)[0]
+    return ""
+
+
 def parse_run_name(name: str) -> Dict[str, str]:
     res = re.search(r"Res(\d+)", name or "")
     pw = re.search(r"(-?\d+(?:\.\d+)?)dBm", name or "")
     temp = re.search(r"_(\d+(?:\.\d+)?(?:mK|K))(?:_|$)", name or "")
-    chip = (name.split("_Res")[0] if name and "_Res" in name else "")
+    chip = chip_from_name(name)
     return {
         "chip": chip,
         "res": f"Res{res.group(1)}" if res else "Res",
@@ -223,6 +257,8 @@ def run_as_resonator(db_path: str, run_id: int) -> Dict:
     return {
         "num": res_num_from_name(ld["name"]),
         "name": ld["name"], "run_id": run_id,
+        "chip": chip_from_name(ld["name"]),
+        "s_parameter": run_sparameters(db_path).get(int(run_id)),
         "center_hz": float((freq[0] + freq[-1]) / 2.0),
         "fstart_hz": float(min(freq[0], freq[-1])),
         "fstop_hz": float(max(freq[0], freq[-1])),

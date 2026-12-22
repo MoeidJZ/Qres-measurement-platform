@@ -23,6 +23,13 @@ resonator's full chosen span (the span is no longer shrunk).  At every power
 the frequency points are redistributed so they are equidistant in resonance
 phase (Baity et al., PRR 6, 013329 (2024), Sec. IV), using fr and Ql from the
 previous (higher) power's fit.  See core/pna_segment.py.
+
+2-port / 4-port
+---------------
+Each resonator is measured on its own branch: ``r["trace"]`` is "S21" or "S43"
+in 4-port mode and absent in 2-port mode (S21). Resonators are measured one
+after the other, so the two branches are never swept at the same time. See
+core/ports.py.
 """
 
 from __future__ import annotations
@@ -34,6 +41,8 @@ import traceback
 
 import numpy as np
 from PyQt5.QtCore import QThread, pyqtSignal
+
+from core.ports import log_label, res_key, short_label, trace_of
 
 
 def format_temp_label(t_k) -> str:
@@ -122,12 +131,56 @@ def ensure_linear_sweep(pna):
         pass
 
 
+def select_trace(pna, r, default="S21") -> str:
+    """
+    Put the PNA on the branch of resonator (or branch dict) ``r`` and return the
+    S-parameter. Must be called before the power is set.
+    """
+    trace = trace_of(r, default)
+    if r.get("trace"):              # 4-port mode: checked switch, coupled port powers
+        pna.select_branch(trace)
+    else:
+        pna.trace(trace)
+    return trace
+
+
+def tag_run(dataset, trace) -> None:
+    """Store the measured S-parameter with the run (used when it is loaded again)."""
+    try:
+        dataset.add_metadata("s_parameter", trace)
+    except Exception:
+        pass
+
+
+def foreign_traces(pna, traces) -> list:
+    """
+    Extra traces of the VNA channel in 4-port mode. They are swept together with
+    ours and can put RF on the other chip during a measurement.
+    """
+    if not any(traces):
+        return []
+    try:
+        return pna.other_traces()
+    except Exception:
+        return []
+
+
+def _warn_foreign_traces(pna, traces, on_progress) -> None:
+    extra = foreign_traces(pna, traces)
+    if extra:
+        on_progress(f"⚠ The VNA channel has more traces ({', '.join(extra)}). They are swept "
+                    "together with the measurement and can drive the ports of the other "
+                    "chip. Delete them on the VNA.")
+
+
 class WidebandWorker(QThread):
     progress = pyqtSignal(str)
     temperature_update = pyqtSignal(float)   # Kelvin, nan when unreadable
     countdown = pyqtSignal(int)              # seconds to next ref-temp check
+    branch_started = pyqtSignal(str)         # "S21" / "S43" (4-port mode)
     sweep_data = pyqtSignal(object, object)  # freq_ghz, mag_db
-    finished = pyqtSignal(dict)
+    branch_finished = pyqtSignal(dict)       # result of one branch
+    finished = pyqtSignal(dict)              # result of the last branch
     aborted = pyqtSignal()                   # emitted when Stop takes effect
     error = pyqtSignal(str)
 
@@ -175,7 +228,24 @@ class WidebandWorker(QThread):
             self.progress.emit(f"⚠ Temperature unreadable — labelling this run '{t_label}'; "
                                "measurement continues.")
 
-        self._sweep(t_k, t_label)
+        # 4-port mode: p["branches"] = [{"trace": "S21", "chip": ...}, {"trace": "S43", ...}],
+        # swept one after the other. 2-port mode: one sweep, as set in p.
+        branches = p.get("branches") or [{"chip": p.get("chip")}]
+        if im.pna is not None:
+            _warn_foreign_traces(im.pna, [b.get("trace") for b in branches], self.progress.emit)
+        res = None
+        for b in branches:
+            if self._abort.is_set():
+                self.aborted.emit()
+                return
+            if b.get("trace"):
+                self.branch_started.emit(b["trace"])
+                self.progress.emit(f"{b['trace']} · chip {b.get('chip')}:")
+            res = self._sweep(t_k, t_label, b)
+            if res is None:              # aborted; the signal has been sent
+                return
+            self.branch_finished.emit(res)
+        self.finished.emit(res)
 
     # ------------------------------------------------------------------
 
@@ -219,7 +289,8 @@ class WidebandWorker(QThread):
 
     # ------------------------------------------------------------------
 
-    def _sweep(self, t_k, t_label):
+    def _sweep(self, t_k, t_label, branch):
+        """One wideband sweep on one branch. Returns the result dict, None if aborted."""
         im, p = self.im, self.p
         pna = im.pna
         if pna is None:
@@ -227,6 +298,8 @@ class WidebandWorker(QThread):
 
         self.progress.emit("Configuring PNA…")
         ensure_linear_sweep(pna)
+        if branch.get("trace"):
+            select_trace(pna, branch)
         pna.averages_enabled(int(bool(p.get("avg_enabled", False))))
         pna.averages(int(p.get("averages", 1)))
         pna.start(float(p["start_hz"]))
@@ -234,7 +307,8 @@ class WidebandWorker(QThread):
         pna.power(float(p["power_dbm"]))
         pna.points(int(p["points"]))
         pna.if_bandwidth(int(p["if_bw"]))
-        pna.trace(p.get("trace", "S21"))
+        if not branch.get("trace"):
+            pna.trace(p.get("trace", "S21"))
         pna.output(1)
 
         sample = p.get("sample_name", "") or "sample"
@@ -242,7 +316,7 @@ class WidebandWorker(QThread):
         f0 = float(p["start_hz"]) / 1e9
         f1 = float(p["stop_hz"]) / 1e9
         atten = int(p.get("inline_attenuation_db", 80))
-        chip = str(p.get("chip") or last_label)
+        chip = str(branch.get("chip") or last_label)
         meas_name = (f"{chip}_Wide_{t_label}_{f0:.3f}to{f1:.3f}GHz_"
                      f"-{atten}dBInlineAttenuation")
 
@@ -256,8 +330,9 @@ class WidebandWorker(QThread):
         meas.write_period = 2
 
         if self._abort.is_set():
+            self._safe_state(pna)
             self.aborted.emit()
-            return
+            return None
 
         self.progress.emit("Triggering PNA sweep… (Stop is responsive)")
         freq_axis = np.linspace(float(p["start_hz"]), float(p["stop_hz"]),
@@ -267,7 +342,7 @@ class WidebandWorker(QThread):
             self._safe_state(pna)
             self.progress.emit("✗ Sweep aborted — PNA set to safe state.")
             self.aborted.emit()
-            return
+            return None
 
         pows = pna.power()
         phase = pna.phase()
@@ -279,20 +354,22 @@ class WidebandWorker(QThread):
             datasaver.add_result((pna.power, pows),
                                  (pna.magnitude, mag),
                                  (pna.phase, phase))
+            tag_run(datasaver.dataset, trace_of(branch, p.get("trace", "S21")))
             run_id = datasaver.run_id
         self.progress.emit(f"✓ Saved to database. Run ID: {run_id}")
 
         self.progress.emit("Setting PNA to safe state (-80 dBm, RF off)…")
         self._safe_state(pna)
 
-        self.finished.emit({
+        return {
+            "trace": branch.get("trace"), "chip": branch.get("chip"),
             "freq_ghz": freq_axis / 1e9,
             "mag_db": np.array(mag, dtype=float),
             "run_id": run_id,
             "temp_k": t_k if t_k is not None else float("nan"),
             "meas_name": meas_name,
             "sample_name": sample,
-        })
+        }
 
     # ------------------------------------------------------------------
 
@@ -367,15 +444,21 @@ class QualityWorker(QThread):
         pna.if_bandwidth(int(p["if_bw"]))
         pna.power(power)
         pna.points(int(p["points"]))
-        pna.trace(p.get("trace", "S21"))
+        _warn_foreign_traces(pna, [r.get("trace") for r in self.resonators], self.progress.emit)
 
+        current = None
         for r in self.resonators:
             if self._abort.is_set():
                 break
+            if trace_of(r) != current:
+                if current is not None:
+                    safe_pna(pna)            # RF off on the old ports before the switch
+                current = select_trace(pna, r, p.get("trace", "S21"))
+                pna.power(power)             # after the ports are coupled
             num = r.get("num")
             chip = _chip_prefix(r, last_label)
             f0 = float(r["fstart_hz"]); f1 = float(r["fstop_hz"])
-            self.progress.emit(f"Measuring {chip} Res {num} ({f0/1e9:.6f}–{f1/1e9:.6f} GHz)…")
+            self.progress.emit(f"Measuring {chip} {log_label(r)} ({f0/1e9:.6f}–{f1/1e9:.6f} GHz)…")
             pna.start(f0); pna.stop(f1); pna.output(1)
 
             meas_name = (f"{chip}_Res{num}_Quality_{t_label}_"
@@ -393,9 +476,10 @@ class QualityWorker(QThread):
             mag = pna.magnitude(); phase = pna.phase(); pows = pna.power()
             with meas.run() as ds:
                 ds.add_result((pna.power, pows), (pna.magnitude, mag), (pna.phase, phase))
+                tag_run(ds.dataset, current)
                 run_id = ds.run_id
             item = {
-                "num": num, "chip": r.get("chip"), "center_hz": float(r["center_hz"]),
+                "num": num, "chip": r.get("chip"), "trace": r.get("trace"), "center_hz": float(r["center_hz"]),
                 "fstart_hz": f0, "fstop_hz": f1,
                 "f_hz": freq_axis,
                 "mag_db": np.array(mag, dtype=float),
@@ -405,7 +489,7 @@ class QualityWorker(QThread):
             }
             results.append(item)
             self.res_measured.emit(item)
-            self.progress.emit(f"✓ Res {num} saved (run {run_id}).")
+            self.progress.emit(f"✓ {log_label(r)} saved (run {run_id}).")
 
         safe_pna(pna)
         if self._abort.is_set():
@@ -447,6 +531,7 @@ def measure_resonator_spd(im, r, schedule, sched_map, points, trace, tag,
     from core.fitting import fit_notch, fit_notch_auto, s21_from_mag_phase
     pna = im.pna
     num = r["num"]
+    name = log_label(r)
     f0, f1 = float(r["fstart_hz"]), float(r["fstop_hz"])
     t_k, t_label, sample, last = _meta(im, t_label_override)
     if t_k is None:
@@ -464,11 +549,13 @@ def measure_resonator_spd(im, r, schedule, sched_map, points, trace, tag,
     meas.write_period = 2
 
     ensure_linear_sweep(pna)
-    pna.start(f0); pna.stop(f1); pna.points(points); pna.trace(trace)
+    pna.start(f0); pna.stop(f1); pna.points(points)
+    trace = select_trace(pna, r, trace)
     freq = np.linspace(f0, f1, points)
     qi_curve = []
-    on_progress(f"Res {num} @ {t_label}: SPD power sweep, {len(powers_asc)} powers (low→high)…")
+    on_progress(f"{name} @ {t_label}: SPD power sweep, {len(powers_asc)} powers (low→high)…")
     with meas.run() as ds:
+        tag_run(ds.dataset, trace)
         for pw in powers_asc:
             if abort.is_set():
                 break
@@ -483,16 +570,16 @@ def measure_resonator_spd(im, r, schedule, sched_map, points, trace, tag,
             ds.add_result((pna.power, pw), (pna.magnitude, mag), (pna.phase, phase))
             fit = fit_notch_auto(freq, s21_from_mag_phase(mag, phase))
             qi_curve.append((float(pw), fit.get("Qi"), fit.get("Qi_err")))
-            on_point({"num": num, "chip": r.get("chip"), "power_dbm": float(pw), "mode": "spd",
+            on_point({"num": num, "chip": r.get("chip"), "trace": r.get("trace"), "power_dbm": float(pw), "mode": "spd",
                       "Qi": fit.get("Qi"), "Qi_err": fit.get("Qi_err"),
                       "fr": fit.get("fr"), "fit_ok": fit.get("ok"),
                       "f_hz": freq, "mag_db": mag, "phase_deg": phase,
                       "reused": False, "temp_k": t_k, "t_label": t_label})
-            on_progress(f"  Res {num} @ {pw:g} dBm: "
+            on_progress(f"  {name} @ {pw:g} dBm: "
                         + (f"Qi={fit['Qi']:.3g}" if fit.get('ok') else "fit failed"))
         run_id = ds.run_id
     _safe_pna(im)
-    return {"num": num, "chip": r.get("chip"), "mode": "spd", "run_id": run_id,
+    return {"num": num, "chip": r.get("chip"), "trace": r.get("trace"), "mode": "spd", "run_id": run_id,
             "qi_vs_power": qi_curve, "temp_k": t_k, "t_label": t_label}
 
 
@@ -572,8 +659,8 @@ def _seed_info(r, num, t_label, hpd_start, lin_fits, default_pw, timeout_note=""
             "error": f.get("error", ""),
         })
     chip = r.get("chip") or ""
-    return {"num": num, "chip": chip,
-            "label": f"{chip}_Res{num}" if chip else f"Res {num}",
+    return {"num": num, "chip": chip, "trace": r.get("trace"),
+            "label": short_label(r),
             "t_label": t_label, "hpd_start_dbm": hpd_start,
             "default_power_dbm": default_pw, "fits": fits,
             "fstart_hz": float(r["fstart_hz"]), "fstop_hz": float(r["fstop_hz"])}
@@ -608,7 +695,8 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
     from core.pna_segment import build_hpd_segments, program_hpd, restore_linear_sweep
     pna = im.pna
     num = r["num"]
-    key = f"{r.get('chip') or ''}|{num}"
+    name = log_label(r)
+    key = res_key(r)
     win_lo = float(r["fstart_hz"]); win_hi = float(r["fstop_hz"])
     span = max(win_hi - win_lo, 1.0)
     points = int(points)
@@ -617,7 +705,7 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
         on_progress(f"⚠ Temperature unreadable — labelling this run '{t_label}'; "
                     "measurement continues.")
     powers_desc = [s[0] for s in sorted(schedule, key=lambda s: -s[0])]
-    empty = {"num": num, "chip": r.get("chip"), "mode": "hpd", "run_id": None,
+    empty = {"num": num, "chip": r.get("chip"), "trace": r.get("trace"), "mode": "hpd", "run_id": None,
              "run_ids": [], "qi_vs_power": [], "temp_k": t_k, "t_label": t_label}
     if not powers_desc:
         return empty
@@ -631,10 +719,10 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
     hpd_enabled = bool(hpd_powers)
     if policy and policy.get("action") == "linear" and hpd_enabled:
         hpd_enabled = False
-        on_progress(f"Res {num}: HPD off for this resonator (earlier decision: "
+        on_progress(f"{name}: HPD off for this resonator (earlier decision: "
                     f"{policy.get('why', 'keep linear')}); all powers linear.")
 
-    pna.trace(trace)
+    trace = select_trace(pna, r, trace)
 
     # ---- seed from the Quality step / a seed sweep (only when no linear
     #      powers precede the HPD block) -------------------------------------
@@ -643,7 +731,7 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
     trusted_Qi = r.get("Qi")
     if hpd_enabled and not lin_powers and cur_Ql is None:
         av0, bw0 = sched_map[round(float(powers_desc[0]), 3)]
-        on_progress(f"Res {num}: no Ql seed — one linear sweep at {powers_desc[0]:g} dBm to seed HPD…")
+        on_progress(f"{name}: no Ql seed — one linear sweep at {powers_desc[0]:g} dBm to seed HPD…")
         seed = _linear_seed(pna, win_lo, win_hi, points, av0, bw0, powers_desc[0], abort,
                             fit_notch_auto)
         if abort.is_set():
@@ -666,7 +754,7 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
         desc = "HPD at every power"
     else:
         desc = "linear at every power"
-    on_progress(f"Res {num} @ {t_label}: power sweep high→low, {desc} "
+    on_progress(f"{name} @ {t_label}: power sweep high→low, {desc} "
                 f"(full {span/1e6:.4g} MHz span, {points} pts)…")
 
     exp = load_or_create_experiment(tag, sample_name=sample)
@@ -689,6 +777,7 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
     run_id = None
     try:
         with meas.run() as ds:
+            tag_run(ds.dataset, trace)
             try:
                 ds.dataset.add_metadata("hpd_start_dbm",
                                         "all" if hpd_start_dbm is None else f"{hpd_start_dbm:g}")
@@ -713,12 +802,12 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
                         if decision["action"] == "use":
                             sf = lin_fits[decision["power"]]["fit"]
                             cur_fr, cur_Ql, trusted_Qi = sf["fr"], sf["Ql"], sf["Qi"]
-                            on_progress(f"  Res {num}: HPD seeded from the {decision['power']:g} dBm "
+                            on_progress(f"  {name}: HPD seeded from the {decision['power']:g} dBm "
                                         f"linear fit (fr={cur_fr/1e9:.6f} GHz, Ql={cur_Ql:.3g}).")
                         else:
                             hpd_enabled = False
                             use_hpd = False
-                            on_progress(f"  Res {num}: continuing with LINEAR sweeps "
+                            on_progress(f"  {name}: continuing with LINEAR sweeps "
                                         f"({decision.get('why', 'no usable seed')}).")
 
                 av, bw = sched_map[round(float(pw), 3)]
@@ -742,7 +831,7 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
                             pna.get_errors()      # don't let stale errors leak into the next power
                         except Exception:
                             pass
-                        on_progress(f"  ⚠ Res {num} @ {pw:g} dBm: segment sweep unavailable "
+                        on_progress(f"  ⚠ {name} @ {pw:g} dBm: segment sweep unavailable "
                                     f"({why}); measuring this power with a linear sweep.")
                 if not use_hpd or fallback:
                     ensure_linear_sweep(pna)
@@ -776,16 +865,16 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
                 elif fit.get("ok"):
                     new_Qi = fit["Qi"]
                     if nr > LOW_SNR_RATIO:
-                        on_progress(f"  ⚠ Res {num} @ {pw:g} dBm: noise/radius = {nr:.2f} — low SNR, "
+                        on_progress(f"  ⚠ {name} @ {pw:g} dBm: noise/radius = {nr:.2f} — low SNR, "
                                     "the circle fit (HPD especially) can overestimate Qi here. "
                                     "Increase averaging / lower IF bandwidth for this power.")
                     if trusted_Qi and max(new_Qi, trusted_Qi) / max(min(new_Qi, trusted_Qi), 1e-9) > reject:
                         reused = True
-                        on_progress(f"  Res {num} @ {pw:g} dBm: Qi={new_Qi:.3g} jumped >"
+                        on_progress(f"  {name} @ {pw:g} dBm: Qi={new_Qi:.3g} jumped >"
                                     f"{reject:g}× vs {trusted_Qi:.3g}; keeping previous fr/Ql seed.")
                     elif not (win_lo <= fit["fr"] <= win_hi and fit["Ql"] > 0):
                         reused = True
-                        on_progress(f"  Res {num} @ {pw:g} dBm: fitted fr outside the span; "
+                        on_progress(f"  {name} @ {pw:g} dBm: fitted fr outside the span; "
                                     "keeping previous seed.")
                     else:
                         cur_fr, cur_Ql = fit["fr"], fit["Ql"]
@@ -794,10 +883,10 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
                 else:
                     reused = True
                     qi_curve.append((float(pw), None, None))
-                    on_progress(f"  Res {num} @ {pw:g} dBm: fit failed; keeping previous seed.")
+                    on_progress(f"  {name} @ {pw:g} dBm: fit failed; keeping previous seed.")
 
                 hpd_used = use_hpd and not fallback
-                on_point({"num": num, "chip": r.get("chip"), "power_dbm": float(pw), "mode": "hpd",
+                on_point({"num": num, "chip": r.get("chip"), "trace": r.get("trace"), "power_dbm": float(pw), "mode": "hpd",
                           "sweep": "hpd" if hpd_used else "linear",
                           "Qi": fit.get("Qi"), "Qi_err": fit.get("Qi_err"),
                           "fr": fit.get("fr"), "Ql": fit.get("Ql"),
@@ -808,7 +897,7 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
                           "hpd_uniformity": (plan.uniformity if hpd_used else None),
                           "window_hz": span, "temp_k": t_k, "t_label": t_label})
                 if fit.get("ok"):
-                    on_progress(f"  Res {num} @ {pw:g} dBm: Qi={fit['Qi']:.3g}"
+                    on_progress(f"  {name} @ {pw:g} dBm: Qi={fit['Qi']:.3g}"
                                 + (f"  (HPD, {len(plan.segments)} segments, "
                                    f"span/linewidth≈{plan.span_over_linewidth:.0f})"
                                    if hpd_used else "  (linear)"))
@@ -823,7 +912,8 @@ def measure_resonator_hpd(im, r, schedule, sched_map, points, trace, reject, tag
         _safe_pna(im)
 
     qi_curve.sort(key=lambda t: t[0])
-    return {"num": num, "chip": r.get("chip"), "mode": "hpd", "run_id": run_id, "run_ids": [run_id],
+    return {"num": num, "chip": r.get("chip"), "trace": r.get("trace"),
+            "mode": "hpd", "run_id": run_id, "run_ids": [run_id],
             "qi_vs_power": qi_curve, "temp_k": t_k, "t_label": t_label}
 
 
@@ -834,6 +924,7 @@ def _decide_seed(r, num, key, t_label, hpd_start, lin_fits, win_lo, win_hi,
     Returns {"action": "use", "power": P} | {"action": "linear", "why": ...} |
             {"action": "abort"}.
     """
+    name = log_label(r)
     usable = _seed_candidates(lin_fits, win_lo, win_hi)
     default_pw = min(lin_fits)               # lowest linear power
     # an earlier temperature already settled this resonator
@@ -844,7 +935,7 @@ def _decide_seed(r, num, key, t_label, hpd_start, lin_fits, win_lo, win_hi,
         if pw is None:
             return {"action": "linear", "why": "no linear fit usable at this temperature"}
         if pw != want:
-            on_progress(f"  Res {num}: the {want:g} dBm fit you chose earlier is not usable at "
+            on_progress(f"  {name}: the {want:g} dBm fit you chose earlier is not usable at "
                         f"{t_label}; seeding from {pw:g} dBm instead.")
         return {"action": "use", "power": pw}
 
@@ -853,7 +944,7 @@ def _decide_seed(r, num, key, t_label, hpd_start, lin_fits, win_lo, win_hi,
             return {"action": "use", "power": default_pw}
         return {"action": "linear", "why": f"the {default_pw:g} dBm fit is not usable"}
 
-    on_progress(f"  ⏸ Res {num}: waiting for you to confirm the HPD seed fit "
+    on_progress(f"  ⏸ {name}: waiting for you to confirm the HPD seed fit "
                 f"(lowest linear power {default_pw:g} dBm)…")
     ans = confirm_seed(_seed_info(r, num, t_label, hpd_start, lin_fits, default_pw)) or {}
     act = ans.get("action", "timeout")
@@ -862,7 +953,7 @@ def _decide_seed(r, num, key, t_label, hpd_start, lin_fits, win_lo, win_hi,
     if act == "use":
         pw = float(ans.get("power", default_pw))
         if pw not in usable:
-            on_progress(f"  Res {num}: the {pw:g} dBm fit is not usable; keeping linear.")
+            on_progress(f"  {name}: the {pw:g} dBm fit is not usable; keeping linear.")
             dec = {"action": "linear", "why": f"chosen fit at {pw:g} dBm not usable"}
         else:
             dec = {"action": "use", "power": pw}
@@ -870,7 +961,7 @@ def _decide_seed(r, num, key, t_label, hpd_start, lin_fits, win_lo, win_hi,
         dec = {"action": "linear", "why": "you chose linear"}
     else:
         dec = {"action": "linear", "why": "no answer within the confirmation time"}
-        on_progress(f"  Res {num}: no answer to the seed check — continuing LINEAR (safe).")
+        on_progress(f"  {name}: no answer to the seed check — continuing LINEAR (safe).")
     if seed_policy is not None:
         seed_policy[key] = dict(dec)
     return dec
@@ -965,10 +1056,10 @@ class _SeedConfirmMixin:
                            f"({len(todo)} resonator(s)) before the power sweep…")
         try:
             ensure_linear_sweep(pna)
-            pna.trace(p.get("trace", "S21"))
             for r, p_seed, smap in todo:
                 if self._abort.is_set():
                     return False
+                select_trace(pna, r, p.get("trace", "S21"))
                 av, bw = smap[round(p_seed, 3)]
                 f0, f1 = float(r["fstart_hz"]), float(r["fstop_hz"])
                 pna.start(f0); pna.stop(f1); pna.points(points)
@@ -983,8 +1074,8 @@ class _SeedConfirmMixin:
                 ok = problem is None
                 chip = r.get("chip") or ""
                 items.append({
-                    "key": f"{chip}|{r['num']}", "num": r["num"], "chip": chip,
-                    "label": f"{chip}_Res{r['num']}" if chip else f"Res {r['num']}",
+                    "key": res_key(r), "num": r["num"], "chip": chip, "trace": r.get("trace"),
+                    "label": short_label(r, self.resonators),
                     "power_dbm": p_seed, "ok": ok,
                     "f_hz": f, "mag_db": mag, "phase_deg": ph,
                     "fit_f_hz": fit.get("f_hz"), "z_raw": fit.get("z_raw"),
@@ -1058,6 +1149,8 @@ class PowerWorker(_SeedConfirmMixin, QThread):
                 raise RuntimeError("PNA is not connected.")
             default_schedule = sorted(self.p["schedule"], key=lambda s: s[0])
             results = []
+            _warn_foreign_traces(self.im.pna, [r.get("trace") for r in self.resonators],
+                                 self.progress.emit)
             if not self._precheck_seeds(default_schedule):
                 self.finished.emit(results)
                 return
@@ -1125,6 +1218,8 @@ class TemperatureWorker(_SeedConfirmMixin, QThread):
         temps = list(p["temperatures_k"])
         default_schedule = sorted(p["schedule"], key=lambda s: s[0])
         all_results = []
+        _warn_foreign_traces(im.pna, [r.get("trace") for r in self.resonators],
+                             self.progress.emit)
         if not self._precheck_seeds(default_schedule):
             self.finished.emit(all_results)
             return

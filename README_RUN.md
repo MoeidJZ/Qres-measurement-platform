@@ -36,7 +36,7 @@ command for anything missing.
 ```bash
 python main.py
 ```
-The welcome window opens → pick your fridge → connect → measure / analyze.
+The welcome window opens → choose 2 or 4 VNA ports → pick your fridge → connect → measure / analyze.
 
 ---
 
@@ -51,6 +51,7 @@ qres_platform/
   MercuryITC.py           ← Teslatron driver (bundled)
   core/                   ← settings, fridge abstraction, workers, fitting, …
   windows/                ← all GUI windows + plot widgets
+  tests/                  ← simulator tests (python tests/run_all.py) and hardware checks
   ROADMAP.md  BUILD.md  qres_platform.spec   ← docs + .exe packaging
 ```
 

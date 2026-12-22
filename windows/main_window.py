@@ -23,7 +23,7 @@ from PyQt5.QtCore import Qt
 from core.instrument_manager import instrument_manager
 from windows.instrument_control_dock import InstrumentControlDock
 from windows.pna_window import PNAWindow
-from core import theme
+from core import ports, theme
 
 
 class MainPlatformWindow(QMainWindow):
@@ -104,7 +104,12 @@ class MainPlatformWindow(QMainWindow):
         s.addWidget(QLabel(
             f"Fridge: {instrument_manager.fridge_kind or '—'} "
             f"({'connected' if instrument_manager.fridge_connected() else 'not connected'})"))
-        s.addWidget(QLabel(f"PNA: {'connected' if instrument_manager.pna_connected() else 'not connected'}"))
+        pna_txt = (f"connected ({instrument_manager.pna_description()})"
+                   if instrument_manager.pna_connected() else "not connected")
+        s.addWidget(QLabel(f"PNA: {pna_txt}"))
+        self.lbl_chips = QLabel("")
+        s.addWidget(self.lbl_chips)
+        self._refresh_chips()
         s.addWidget(QLabel(f"Sample: {instrument_manager.sample_name or '—'}"))
         s.addWidget(QLabel(f"Database: {instrument_manager.db_path or '—'}"))
         layout.addWidget(summary)
@@ -165,6 +170,12 @@ class MainPlatformWindow(QMainWindow):
             self._wideband_window.picksConfirmed.connect(self._on_picks_confirmed)
         self._wideband_window.show()
         self._wideband_window.raise_()
+
+    def _refresh_chips(self):
+        """Session line with the chip on each port pair (4-port mode only)."""
+        self.lbl_chips.setVisible(ports.four_port())
+        self.lbl_chips.setText("Chips: " + "   ·   ".join(
+            f"{t} = {ports.chip_name(t) or '—'}" for t in ports.active_traces()))
 
     def _on_picks_confirmed(self, freqs_hz, result):
         win = self._ensure_span_picker()
@@ -266,6 +277,7 @@ class MainPlatformWindow(QMainWindow):
     def _on_busy(self, busy: bool):
         # Measurement-launch buttons grey out while running; the control dock
         # stays live, and Analysis stays usable (it reads the live db).
+        self._refresh_chips()
         self.act_pna.setEnabled(not busy)
         for key, b in self._step_buttons.items():
             ready = "(coming soon)" not in b.text()

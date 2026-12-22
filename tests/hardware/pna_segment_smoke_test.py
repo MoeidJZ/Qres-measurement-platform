@@ -1,14 +1,12 @@
 """
-tools/pna_segment_smoke_test.py
-===============================
+tests/hardware/pna_segment_smoke_test.py
+========================================
 Smoke test of PNA *segment sweep* through the project's driver
 (core/drivers/keysight_pna.py). No resonator needed: with nothing (or just
 noise) on the ports it only checks that the instrument accepts the segment
 commands, sweeps, and returns data of the right size without SCPI errors.
 
-Run from the project root (the folder that contains core/):
-
-    python -m tools.pna_segment_smoke_test --address TCPIP0::<ip>::inst0::INSTR
+    python tests/hardware/pna_segment_smoke_test.py --address TCPIP0::<ip>::inst0::INSTR
 
 or set PNA_ADDRESS near the top of this file and just run it (also from an IDE).
 
@@ -16,7 +14,8 @@ Options (all have safe defaults):
     --fstart 5.0e9 --fstop 5.01e9   window used for every sweep (Hz)
     --points 2001                   points for the linear and HPD-style sweeps
     --power -30                     source power (dBm); RF is on only while sweeping
-    --ifbw 1000                     IF bandwidth (Hz)
+    --ifbw 100                      IF bandwidth (Hz)
+    --trace S21                     S21 (ports 1 -> 2) or S43 (ports 3 -> 4, 4-port VNA)
     --avg 3                         averages for the averaged segment sweep
 
 Steps (each prints PASS / FAIL and the PNA error queue on failure; a failing
@@ -34,19 +33,27 @@ step does not stop the later ones):
 
 At the end the original start/stop/points/IFBW/trigger source are restored,
 the PNA is left on a linear sweep, power at the minimum, RF off.
-A log (.txt) and all measured traces (.npz) are written next to where you run
-it — send me both if anything fails.
+A log (.txt) and all measured traces (.npz) are written to
+tests/hardware/results/ (or --out <folder>).
+
+On a new 4-port VNA (e.g. the E5080B) run it twice, with --trace S21 and with
+--trace S43. Step 1 then also checks the switch between the port pairs.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import os
 import sys
 import time
 import traceback
 
 import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# project root (two folders up), so that the script runs from any folder
+sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +133,9 @@ def main():
     ap.add_argument("--power", type=float, default=-30.0)
     ap.add_argument("--ifbw", type=float, default=100.0)
     ap.add_argument("--avg", type=int, default=3)
+    ap.add_argument("--trace", choices=["S21", "S43"], default="S21")
+    ap.add_argument("--out", default=os.path.join(HERE, "results"),
+                    help="folder for the log and the traces")
     a = ap.parse_args()
     if a.list:
         _list_resources()
@@ -133,22 +143,24 @@ def main():
     a.address, source = _resolve_address(a.address)
     if not a.address:
         print("No PNA address given.\n"
-              "  Either edit PNA_ADDRESS at the top of tools/pna_segment_smoke_test.py,\n"
-              "  or run:  python -m tools.pna_segment_smoke_test --address TCPIP0::<ip>::inst0::INSTR\n"
-              "  To see the addresses this PC can reach:  python -m tools.pna_segment_smoke_test --list")
+              "  Either edit PNA_ADDRESS at the top of tests/hardware/pna_segment_smoke_test.py,\n"
+              "  or run:  python tests/hardware/pna_segment_smoke_test.py --address TCPIP0::<ip>::inst0::INSTR\n"
+              "  To see the addresses this PC can reach:  python tests/hardware/pna_segment_smoke_test.py --list")
         sys.exit(2)
     print(f"Using PNA address {a.address}  (from {source})")
 
-    from core.drivers.keysight_pna import KeysightN5235A, KeysightN5245A
+    from core.drivers.keysight_pna import open_vna
     from core.pna_segment import build_hpd_segments
 
     stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-    rep = Report(f"pna_segment_smoke_{stamp}.log.txt")
+    os.makedirs(a.out, exist_ok=True)
+    base = os.path.join(a.out, f"pna_segment_smoke_{stamp}" + ("_S43" if a.trace == "S43" else ""))
+    rep = Report(base + ".log.txt")
     traces = {}
     f0, f1 = float(a.fstart), float(a.fstop)
     rep.say(f"PNA segment-sweep smoke test  {stamp}")
     rep.say(f"window {f0/1e9:.6f}–{f1/1e9:.6f} GHz, {a.points} pts, {a.power} dBm, "
-            f"IFBW {a.ifbw:g} Hz, avg {a.avg}\n")
+            f"IFBW {a.ifbw:g} Hz, avg {a.avg}, trace {a.trace}\n")
 
     # ---------------------------------------------------------------- helpers
     def errors(pna):
@@ -214,11 +226,7 @@ def main():
     # ---------------------------------------------------------------- connect
     rep.say("[1] Connect")
     try:
-        pna = KeysightN5235A("pna_smoke", a.address)
-        model = str(pna.IDN().get("model") or "")
-        if model.upper().startswith(("N5241", "N5242", "N5244", "N5245", "N5247", "N5249")):
-            pna.close()
-            pna = KeysightN5245A("pna_smoke", a.address)
+        pna = open_vna("pna_smoke", a.address)
     except Exception as e:
         rep.check(1, False, f"could not connect to {a.address}: {type(e).__name__}: {e}")
         rep.say("      Check the address (run with --list), that the PNA is on and reachable "
@@ -226,10 +234,14 @@ def main():
         rep.close()
         sys.exit(2)
     rep.check(1, True, f"connected: {pna.IDN()}")
-    rep.say(f"      options: {pna.get_options()}")
+    rep.say(f"      options: {pna.get_options()}  ->  {type(pna).__name__}, {pna.nports} ports")
     rep.say(f"      power limits in driver: {pna.power.vals}")
+    if a.trace == "S43" and pna.nports < 4:
+        rep.check(1, False, f"S43 needs 4 ports, this instrument has {pna.nports}")
+        rep.close(); pna.close()
+        sys.exit(1)
     old = {}
-    for name in ("start", "stop", "points", "if_bandwidth", "trigger_source", "sweep_type", "power"):
+    for name in ("start", "stop", "points", "if_bandwidth", "trigger_source", "sweep_type", "power", "trace"):
         try:
             old[name] = getattr(pna, name)()
         except Exception as e:
@@ -252,7 +264,22 @@ def main():
     n_small = sum(n for *_, n in small)
 
     try:
-        pna.trace("S21")
+        def s1b():
+            pna.get_errors()
+            order = ["S21", "S43"] if a.trace == "S43" else ["S43", "S21"]
+            for t in (order if pna.nports >= 4 else [a.trace]):
+                pna.select_branch(t)              # raises if the read-back differs
+            pna.power(a.power)
+            rep.check(1, not errors(pna), f"measuring {a.trace}, no SCPI errors")
+            if pna.nports >= 4:
+                port = getattr(pna, f"port{a.trace[2]}")
+                got = port.source_power()
+                rep.check(1, abs(got - a.power) < 0.05,
+                          f"power of source port {a.trace[2]} = {got:g} dBm (set {a.power:g})")
+                extra = pna.other_traces()
+                rep.say(f"      other traces in the channel: {extra or 'none'}"
+                        + ("  <- delete them, they are swept too" if extra else ""))
+        run_step(1, f"Select {a.trace}", s1b, pna)
         pna.if_bandwidth(a.ifbw)
         pna.power(a.power)
 
@@ -310,7 +337,7 @@ def main():
                       f"64-bit stimulus = programmed grid ({stim.size} pts, max dev "
                       f"{np.max(np.abs(stim - truth)) if stim.size == truth.size else float('nan'):.1f} Hz)")
             f32 = np.asarray(pna.visa_handle.query_binary_values(
-                "SENS:X?", datatype="f", is_big_endian=True), float)
+                pna._scpi_stimulus(), datatype="f", is_big_endian=True), float)
             if f32.size == truth.size:
                 rep.say(f"      info: same axis read in 32-bit would be off by up to "
                         f"{np.max(np.abs(f32 - truth)):.0f} Hz")
@@ -383,6 +410,7 @@ def main():
             lambda: old["points"] is not None and pna.points(int(old["points"])),
             lambda: old["if_bandwidth"] is not None and pna.if_bandwidth(old["if_bandwidth"]),
             lambda: old["trigger_source"] is not None and pna.trigger_source(old["trigger_source"]),
+            lambda: old["trace"] and pna.trace(old["trace"]),
             lambda: pna.power(pna.power.vals._min_value),
             lambda: pna.output(False),
         ):
@@ -391,8 +419,8 @@ def main():
             except Exception as e:
                 rep.say(f"  cleanup step failed: {e}")
         try:
-            np.savez(f"pna_segment_smoke_{stamp}_traces.npz", **traces)
-            rep.say(f"traces saved to pna_segment_smoke_{stamp}_traces.npz")
+            np.savez(base + "_traces.npz", **traces)
+            rep.say(f"traces saved to {base}_traces.npz")
         except Exception as e:
             rep.say(f"could not save traces: {e}")
         pna.close()
@@ -402,7 +430,7 @@ def main():
     for step, ok, msg in rep.rows:
         if not ok:
             rep.say(f"  step {step}: {msg}")
-    rep.say(f"log: pna_segment_smoke_{stamp}.log.txt")
+    rep.say(f"log: {base}.log.txt")
     rep.close()
     sys.exit(0 if n_ok == len(rep.rows) else 1)
 

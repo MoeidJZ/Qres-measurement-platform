@@ -26,6 +26,7 @@ class SpanPlot(QWidget):
         super().__init__(parent)
         self._freq_ghz: Optional[np.ndarray] = None
         self._mag_db: Optional[np.ndarray] = None
+        self._trace = "S21"
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -86,6 +87,10 @@ class SpanPlot(QWidget):
         self.plot.setXRange(vlo - pad, vhi + pad)
         self.plot.enableAutoRange(axis="y")
 
+    def set_trace_name(self, trace: str):
+        self._trace = trace or "S21"
+        self.plot.setLabel("left", f"|{self._trace}|", units="dB")
+
     def get_span_hz(self) -> Tuple[float, float]:
         lo, hi = self.region.getRegion()
         return float(lo * 1e9), float(hi * 1e9)
@@ -115,5 +120,5 @@ class SpanPlot(QWidget):
         self.vline.setPos(fx)
         a, b = self.get_span_hz()
         self.readout.setText(
-            f"cursor f = {fx*1e9:,.0f} Hz  |S21| = {fy:.2f} dB    "
+            f"cursor f = {fx*1e9:,.0f} Hz  |{self._trace}| = {fy:.2f} dB    "
             f"span = {(b - a)/1e6:.3f} MHz")

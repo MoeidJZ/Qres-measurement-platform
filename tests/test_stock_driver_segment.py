@@ -60,3 +60,10 @@ truth = np.round(np.concatenate([np.linspace(a, b, n) for a, b, n in segs]))
 print(f"  SENS:X? as REAL,32       max error = {np.max(np.abs(f32-truth)):.0f} Hz "
       f"(distinct values {np.unique(f32).size}/{truth.size})")
 pna.close()
+
+# this script passes if the stock driver still has the problems our driver solves
+bad = [k for k, v in results.items() if v.startswith("FAILS")]
+ok = not api and {"pna.magnitude()", "pna.phase()"} <= set(bad)
+print(("  PASS " if ok else "  FAIL ") + "the stock driver has no segment API and cannot read "
+      "magnitude/phase in segment mode" + ("" if ok else " (fixed upstream? then this test can go)"))
+sys.exit(0 if ok else 1)

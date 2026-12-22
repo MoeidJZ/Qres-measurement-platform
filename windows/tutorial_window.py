@@ -24,6 +24,11 @@ one, and you can reopen any window from the workflow buttons.</p>
 <li><b>Welcome → pick your fridge</b> (Proteox, Teslatron, or Manual). For
 Proteox you'll confirm the DECS popup; for Teslatron you can edit the address if
 it doesn't connect.</li>
+<li><b>2 or 4 VNA ports</b> (first page). With 4 ports two chips are measured in
+one session: one on S21 (ports 1 → 2) and one on S43 (ports 3 → 4), each with its
+own name. They are always swept one after the other. In steps 1 to 5 their
+resonators are labelled <b>S21-Res 1</b>, <b>S43-Res 1</b>, …; the run names and
+the analysis use the chip names.</li>
 <li><b>Connect the PNA</b> (optional). PNA-dependent buttons stay greyed until
 it's connected. Edit the address and, if it works, choose whether to save it.</li>
 <li><b>Database &amp; sample</b> — pick the .db all runs are written to and a
@@ -41,7 +46,9 @@ it fires when the temperature is within +100% of target (e.g. ≤100 mK for a
 50 mK target), checking on your chosen interval. <b>Run now</b> skips the wait;
 <b>Stop</b> hands control back. When the trace appears, <b>hover</b> to read the
 exact frequency and <b>click</b> each resonance dip to drop a marker (click again
-to remove). <b>Confirm picks</b> moves on.</p>
+to remove). <b>Confirm picks</b> moves on. With 4 ports, <b>Run sweep</b> scans both
+chips one after the other; pick the resonances in the tab of each chip, then
+confirm once.</p>
 
 <h3 style='color:#1f6feb'>2 · Span picker</h3>
 <p>Each pick becomes Res 1…N (low→high). For each, the existing wideband data is

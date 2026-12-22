@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import (
     QPushButton, QDialogButtonBox, QDoubleSpinBox,
 )
 from PyQt5.QtCore import Qt
-from core import theme
+from core import ports, theme
 
 
 class AddressEditDialog(QDialog):
@@ -196,7 +196,7 @@ class ReSpanDialog(QDialog):
 
     def __init__(self, parent, resonator: dict):
         super().__init__(parent)
-        self.setWindowTitle(f"Re-measure Res {resonator.get('num')} — choose new span")
+        self.setWindowTitle(f"Re-measure {ports.log_label(resonator)} — choose new span")
         self.setMinimumSize(720, 480)
         self.result_value = None
         self._r = resonator
@@ -426,7 +426,7 @@ class ResonatorSpanDialog(QDialog):
     """
     Per-resonator frequency editor. Both the centre (resonance) frequency in GHz
     and the span in kHz can be edited by hand. On OK, ``result_value`` maps
-    resonator number -> {'center_hz': .., 'span_hz': ..}; the start/stop are
+    the resonator key (chip and number, ports.res_key) -> {'center_hz': .., 'span_hz': ..}; the start/stop are
     recomputed as centre ± span/2.
     """
 
@@ -451,8 +451,7 @@ class ResonatorSpanDialog(QDialog):
         for i, r in enumerate(resonators):
             center = float(r.get("center_hz", 0.5 * (r["fstart_hz"] + r["fstop_hz"])))
             span_hz = abs(float(r["fstop_hz"]) - float(r["fstart_hz"]))
-            chip = r.get("chip") or ""
-            head = f"{chip}_Res{r.get('num')}" if chip else f"Res {r.get('num')}"
+            head = ports.short_label(r, resonators)
             it_num = QTableWidgetItem(head); it_num.setFlags(Qt.ItemIsEnabled)
             it_c = QTableWidgetItem(f"{center/1e9:.6f}")
             it_s = QTableWidgetItem(f"{span_hz/1e3:.3f}")
@@ -474,7 +473,7 @@ class ResonatorSpanDialog(QDialog):
                 span_khz = float(self.table.item(i, 2).text())
                 if span_khz <= 0 or center_hz <= 0:
                     raise ValueError
-                out[r.get("num")] = {"center_hz": center_hz, "span_hz": span_khz * 1e3}
+                out[ports.res_key(r)] = {"center_hz": center_hz, "span_hz": span_khz * 1e3}
             except Exception:
                 bad.append(i + 1)
         if bad:

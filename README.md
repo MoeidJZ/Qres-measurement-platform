@@ -2,7 +2,7 @@
 
 **A guided desktop program for measuring and analysing superconducting microwave resonators in a dilution refrigerator or a variable temperature cryostat.**
 
-QRes controls a Keysight PNA vector network analyser (VNA) together with an Oxford cryostat, and it guides the user through the full measurement of a resonator chip: from the first wideband scan to the internal quality factor as a function of power and temperature. Each step has its own window, and the program does not let you move to the next step before the current step is finished. In this way every chip is measured with the same procedure, and all data are saved with the same structure and the same names. The analysis window can open any saved database, also on a computer without instruments.
+QRes controls a Keysight vector network analyser (VNA; PNA, PNA-L, PNA-X or ENA E5080B) together with an Oxford cryostat, and it guides the user through the full measurement of a resonator chip: from the first wideband scan to the internal quality factor as a function of power and temperature. Each step has its own window, and the program does not let you move to the next step before the current step is finished. In this way every chip is measured with the same procedure, and all data are saved with the same structure and the same names. With a 4-port VNA, two chips are measured in one session: one on S21 and one on S43 (see [Section 4.5](#45-two-chips-with-a-4-port-vna-example-e5080b)). **The 4-port mode is not fully tested yet; I appreciate any feedback if you find problems with a 4-port setup.** The analysis window can open any saved database, also on a computer without instruments.
 
 <p align="center">
   <img src="docs/images/main_window.png" alt="Main window of QRes" width="600">
@@ -47,7 +47,8 @@ You can run the steps one after the other, or start from any step with data load
 
 **Main features**
 
-- **Supported hardware:** Keysight PNA-L N5235A and PNA-X N5245A; Oxford Proteox dilution refrigerator, Oxford Teslatron cryostat, or a Manual mode without any cryostat.
+- **Supported hardware:** Keysight PNA-L N5235A, PNA-X N5245A and ENA E5080B; Oxford Proteox dilution refrigerator, Oxford Teslatron cryostat, or a Manual mode without any cryostat.
+- **Two chips with a 4-port VNA:** ports 1 → 2 (S21) measure one chip and ports 3 → 4 (S43) a second one, always one after the other. All steps, including the power and temperature sweeps, run through both chips without a stop in between, and the data are kept apart by chip name.
 - **Homophasal point distribution (HPD):** the frequency points of a power sweep are placed with equal steps in the phase of the resonance, with a real segment sweep of the PNA, following Baity *et al.* [3]. The standard linear sweep (SPD) is also available.
 - **Circle fit:** the bundled Probst `resonator_tools` notch port fitter with the diameter correction method [1, 2], with uncertainties and χ².
 - **Live feedback:** the Qi versus power plot is updated after every power, and the log warns you when a fit is not reliable.
@@ -72,7 +73,7 @@ python main.py
 
 Then:
 
-1. On the welcome window choose **Other / Manual** if you only want to look around, or your cryostat if you are on the measurement PC.
+1. On the welcome window choose **2 ports** or **4 ports** for the VNA (with 4 ports, also type the two chip names). Then choose **Other / Manual** if you only want to look around, or your cryostat if you are on the measurement PC.
 2. In the connection window give the PNA address, choose a database file (`.db`) and a sample name, and press **Open Measurement Platform →**.
 3. In the main window, open **Tutorial: Measurement** once. It is a short guide to the same steps as this README.
 
@@ -89,7 +90,7 @@ If you only want to analyse old data, choose **Other / Manual**, skip the PNA, a
 
   | Package | Used for |
   |---|---|
-  | PyQt5 ≥ 5.15 | GUI |
+  | PyQt5 ≥ 5.15 (5.15.11 works, see the note below) | GUI |
   | pyqtgraph ≥ 0.13 | Interactive plots (hover, click, draggable regions) |
   | qcodes ≥ 0.40 | Instrument framework, station, and SQLite database |
   | qcodes_contrib_drivers ≥ 0.18 | Oxford Proteox / DECS-VISA tools |
@@ -98,6 +99,15 @@ If you only want to analyse old data, choose **Other / Manual**, skip the PNA, a
   | ipywidgets ≥ 8.0, ipython ≥ 8.0 | Imported by `MercuryITC.py` when it loads |
 
 - On the measurement PC only: a VISA library (Keysight IO Libraries Suite or NI-VISA) for the PNA.
+
+> **PyQt5 version:** the tests of this release were run with **PyQt5 5.15.11** (with PyQt5-Qt5 5.15.14, Python 3.12, Linux). On the same computer, PyQt5 5.15.12 crashed when the program started. If QRes does not open after a new installation, install the version that worked:
+>
+> ```bash
+> pip install PyQt5==5.15.11                       # Windows
+> pip install PyQt5==5.15.11 PyQt5-Qt5==5.15.14    # Linux, macOS
+> ```
+>
+> PyQt5-Qt5 5.15.14 does not exist for Windows; pip installs 5.15.2 there, which was not part of this test.
 
 A conda environment works as well (the `.vscode/settings.json` of the repository assumes conda). If `PyQt5` does not install, first update pip with `python -m pip install -U pip`. On Apple Silicon, use conda or the system Python if no `PyQt5` wheel exists for your Python version.
 
@@ -113,7 +123,7 @@ It reports the Python version, each package, and the driver and fitter files tha
 
 - **Proteox:** `Proteox.py` starts the DECS-VISA bridge (`decs_visa.py`) as a subprocess. Open `Proteox.py` and set `decs_visa_path` near the top of the file to the real `decs_visa.py` of your installed `qcodes_contrib_drivers` package. The path in the repository is the path of our lab PC, so it will not exist on your computer.
 - **Teslatron:** give the VISA address in the connection window. You can save it as the new default.
-- **PNA:** give the VISA address in the connection window, for example `TCPIP0::192.168.1.151::5025::SOCKET`.
+- **PNA:** give the VISA address in the connection window, for example `TCPIP0::192.168.1.151::5025::SOCKET`. The model and its number of ports are read from the instrument.
 
 ---
 
@@ -121,7 +131,18 @@ It reports the Python version, each package, and the driver and fitter files tha
 
 ### 4.1 Welcome window
 
-The welcome window asks **Which system are you using?**
+<p align="center">
+  <img src="docs/images/welcome_4port.png" alt="Welcome window with 4 ports selected" width="450">
+</p>
+
+First choose the number of ports of the **Vector network analyser**:
+
+| Choice | Description |
+|---|---|
+| 2 ports | One chip, measured with S21 (ports 1 → 2). This is the default. |
+| 4 ports | Two chips, one on S21 (ports 1 → 2) and one on S43 (ports 3 → 4). Two fields appear for the chip names. See [Section 4.5](#45-two-chips-with-a-4-port-vna-example-e5080b). |
+
+Then the window asks **Which system are you using?**
 
 | Choice | Description |
 |---|---|
@@ -184,7 +205,66 @@ Direct access to the main settings of the PNA: start and stop frequency, points 
 - **Apply to PNA** sends the values of the window.
 - **Safe state (-80 dBm, RF off)** puts the PNA in a safe state. QRes does this automatically at the end of every sweep.
 
-The window is locked while a measurement is running.
+The window is locked while a measurement is running. In 4-port mode the trace list also has S43, S33, S34 and S44.
+
+### 4.5 Two chips with a 4-port VNA (example: E5080B)
+
+With a 4-port VNA you can cool down two chips on two complete, separate lines and measure both in the same session. Ports 3 and 4 do the same job for the second chip as ports 1 and 2 do for the first one:
+
+```
+                       E5080B (4-port option, e.g. 4K0)
+        port 1 ──► attenuators ──► chip on S21 ──► amplifiers ──► port 2
+        port 3 ──► attenuators ──► chip on S43 ──► amplifiers ──► port 4
+```
+
+The two lines are **never measured at the same time**. QRes keeps one trace on the VNA and switches it between S21 and S43. In each step it measures all resonators of the S21 chip, then all resonators of the S43 chip, without waiting for you in between.
+
+**Before the first measurement on a new VNA**
+
+1. Connect the lines as in the drawing.
+2. Leave only **one trace** in channel 1 of the VNA. Other traces are swept together with ours, and for example an S11 trace would drive port 1 while the S43 chip is measured. QRes warns you in the log if it finds more traces.
+3. Run the smoke test on both port pairs (no resonator needed):
+
+   ```bash
+   python tests/hardware/pna_segment_smoke_test.py --address TCPIP0::<ip>::inst0::INSTR --trace S21
+   python tests/hardware/pna_segment_smoke_test.py --address TCPIP0::<ip>::inst0::INSTR --trace S43
+   ```
+
+> **The 4-port mode is not fully tested yet.** It was written from the Keysight E5080B programming help and tested on a simulated E5080B, not yet on a real one. Do step 3 before you trust it with a chip. I appreciate any feedback if you find problems with a 4-port setup: please open an [issue](https://github.com/MoeidJZ/Qres-measurement-platform/issues) with the VNA model and the smoke test log from `tests/hardware/results/`, which shows the command that the VNA refused.
+
+**A session, step by step**
+
+1. **Welcome window:** choose **4 ports** and type the two chip names, for example `TaCN14_A` for S21 and `TaCN14_B` for S43. The names must be different, because the chip name is what separates the runs in the database.
+2. **Connection window:** give the address of the E5080B and press **Connect PNA**. The log shows the model and the number of ports (`E5080B, 4 ports`). If the VNA has only 2 ports, QRes tells you here.
+3. **Step 1, wideband scan:** the window has both chip names, and a tab for each chip above the plot. **Run sweep** scans S21 and then S43 with the same sweep settings. You can already pick the resonances of the first chip while the second one is scanned. Pick the resonances in both tabs, then press **Confirm picks** once. With **Measure** you can scan one chip only, for example to use another frequency range for it; the scan and the picks of the other chip stay.
+
+   <p align="center">
+     <img src="docs/images/step1_wideband_4port.png" alt="Wideband window in 4-port mode" width="650">
+   </p>
+
+4. **Steps 2 to 5:** the resonators of both chips are in one list with short labels: `S21-Res 1`, `S21-Res 2`, …, then `S43-Res 1`, `S43-Res 2`, …. The numbers start from 1 for each chip. The **Chip** filter (`S21 · TaCN14_A`, `S43 · TaCN14_B`) shows, and runs, only one chip.
+
+   <p align="center">
+     <img src="docs/images/step3_quality_4port.png" alt="Quality window in 4-port mode" width="650">
+   </p>
+
+5. **Power and temperature sweeps:** with **All chips** selected, one run goes through both chips. In step 5 this happens at every temperature, so both chips are measured in one temperature sweep. In the Qi plot, the S21 curves have circles and the S43 curves have triangles.
+
+   <p align="center">
+     <img src="docs/images/step4_power_4port.png" alt="Power window in 4-port mode" width="650">
+   </p>
+
+6. **Analysis:** the chip names take the place of S21 and S43. The run names, the exported files and the metrics file all start with the chip name (`TaCN14_B_Res1_…`), and the **Chip** filter shows the runs of one chip.
+
+*The pictures of this section show simulated data of the test program (chips `chipA` and `chipB`), not a measurement.*
+
+**Good to know**
+
+- **Power.** The port powers of the VNA are coupled at every switch, so the power you set also applies to port 3. The power table, the HPD start power and the averaging are the same for both chips, unless you give a resonator its own table with **Power table for:**.
+- **Attenuation.** The two lines can have different attenuation. Set the value of the right line in the analysis window before you export the photon numbers.
+- **Loading old data.** Each run also stores its S-parameter. When you load resonators from a database, a chip name that you entered for this session decides the port pair. Otherwise the stored S-parameter is used, and S21 for runs that have none. Check the label before you run.
+- **Power range.** The E5080B accepts settings from -100 to +20 dBm; the maximum leveled power is lower and depends on the frequency (Keysight data sheet 5992-3843). The spin boxes of QRes go down to -90 dBm.
+- **Other 4-port models.** A PNA-X or another N52xx with a 4-port test set (option 4xx) works in the same way.
 
 ---
 
@@ -209,7 +289,7 @@ The examples below come from chip TaCN6.0-2, a TaCxN1-x chip with seven resonato
 
 </details>
 
-1. Type the **Chip name**. It is required, because it is used in the names of all runs of this chip.
+1. Type the **Chip name**. It is required, because it is used in the names of all runs of this chip. In 4-port mode there are two names (S21 and S43).
 2. Set the sweep: start and stop frequency, points (≤ 100001), IF bandwidth, power, and averaging. The window shows the frequency step, for example about 30 kHz for 3 GHz with 100001 points.
 3. Start the sweep:
    - **Run sweep** starts now.
@@ -357,7 +437,7 @@ If the seed fits were checked, the same choice of resonators is used at every te
 Open it from the main window (**Analysis (Probst Qi vs power)**) or from the welcome window. It works without instruments and also while a measurement writes to the same database.
 
 1. **Open .db…** and select a database. QRes asks for an **export folder** and a **base name** for the exported files of this database.
-2. Select a run in the list on the left (wideband, quality, SPD and HPD runs). **Refresh runs** reloads the list during a measurement. Runs measured with other programs also open, if they are saved in the same QCoDeS format.
+2. Select a run in the list on the left (wideband, quality, SPD and HPD runs). With **Chip** you see the runs of one chip only. **Refresh runs** reloads the list during a measurement. Runs measured with other programs also open, if they are saved in the same QCoDeS format.
 3. The run is fitted at once and shown in the complex plane, magnitude, and phase.
 4. **Power (n / p):** move between powers with **◀ Prev** / **Next ▶** or the list. HPD runs keep their own frequency points for each power.
 5. **Fit start / Fit stop:** set the fit range with the two sliders or by dragging the shaded region; the fit updates immediately. **Reset range (full)** uses all points.
@@ -399,6 +479,7 @@ All runs of a session are saved in its QCoDeS SQLite database. The run name tell
 | Power sweep, SPD | `<chip>_Res<n>_PowerDep_SPD_<T>_<f0>to<f1>GHz` | `TaCN6.0-2_Res1_PowerDep_SPD_22.1mK_4.483446to4.483953GHz` |
 | Power sweep, HPD | `<chip>_Res<n>_PowerDep_HPD_<T>_<f0>to<f1>GHz` | `TaCN6.0-2_Res2_PowerDep_HPD_18.5mK_4.763355to4.763655GHz` |
 
+- The names are the same in 2-port and 4-port mode. The S-parameter (`S21` or `S43`) is stored in the metadata of the run as `s_parameter`, and the header of the analysis window shows it.
 - `<T>` is the measured temperature (target temperature in step 5). If the cryostat cannot be read, the run still runs and is labelled `?mK`, with a warning in the log.
 - All powers of a power sweep are stored in one run for each resonator and temperature. HPD runs store the actual (non-uniform) frequencies of each power.
 
@@ -476,10 +557,12 @@ This is Eq. (E2) of ref. [3] for a notch coupled resonator.
 
 ### 8.4 PNA driver
 
-QRes uses its own copy of the QCoDeS N52xx driver, `core/drivers/keysight_pna.py`; the model class is selected from `*IDN?`. Compared with the stock driver it adds:
+QRes uses its own copy of the QCoDeS N52xx driver, `core/drivers/keysight_pna.py`; the model class is selected from `*IDN?` and the number of ports from `*OPT?`. Compared with the stock driver it adds:
 
 - Segment sweep: program and read back a segment table, and read the stimulus frequencies in 64-bit. The stock driver has no segment API and raises an error in segment mode.
 - Option 216 (source attenuators) on the N5235A, for powers down to -90 dBm.
+- 4-port instruments: `select_branch("S21")` / `select_branch("S43")` switches the trace, couples the port powers, and reads the S-parameter back. If the switch fails, the run stops with an error, so data of one chip cannot be saved under the name of the other.
+- The E5080B (class `KeysightE5080B`), which uses the `CALC:MEASure<n>` commands for the trace. The Keysight help lists the older trace commands of the N52xx (for example `CALC:PAR:MOD:EXT` and `SENS:X?`) only for the PNA models.
 - Binary trace transfer (`FORM REAL,32`) for magnitude and phase.
 - Triggering that can be stopped: the sweep is polled for completion, so **Stop** acts within a fraction of a second without breaking the VISA session.
 - Tolerant mapping of values that some firmware reports as `+0` / `+1` (for example `averages_enabled`).
@@ -488,7 +571,7 @@ QRes uses its own copy of the QCoDeS N52xx driver, `core/drivers/keysight_pna.py
 
 ## 9. Settings and saved configurations
 
-- **Remembered settings.** The last values you entered (addresses, sweep settings of each window, theme, last database, export folder) become the defaults of the next session. They are stored in
+- **Remembered settings.** The last values you entered (addresses, number of VNA ports, chip names, sweep settings of each window, theme, last database, export folder) become the defaults of the next session. They are stored in
   - Windows: `%APPDATA%\QResPlatform\settings.json`
   - macOS: `~/Library/Application Support/QResPlatform/settings.json`
   - Linux: `~/.config/QResPlatform/settings.json`
@@ -518,37 +601,47 @@ QRes uses its own copy of the QCoDeS N52xx driver, `core/drivers/keysight_pna.py
 
 ## 11. Tests and hardware checks
 
+All test files are in the `tests` folder.
+
 ### 11.1 Simulator tests (no instrument)
 
-`tests/fake_pna.py` is a strict SCPI emulator of an N5235A (binary blocks in REAL,32/64, segment table rules, error queue) with a notch resonator from Eq. (1) of Baity *et al.* [3] and a power dependent Qi. Run the tests from the `tests` folder:
+`tests/fake_pna.py` is a strict SCPI emulator of an N5235A, a 4-port N52xx or a 4-port E5080B (binary blocks in REAL,32/64, segment table rules, error queue, one power per source port) with a notch resonator from Eq. (1) of Baity *et al.* [3] and a power dependent Qi. Run all tests, or only some of them, from any folder:
 
 ```bash
-cd tests
-python test_stock_driver_segment.py   # shows that the stock QCoDeS driver fails in segment mode
-python test_driver_segment.py         # extended driver: table, 64-bit stimulus, fallbacks
-python test_hpd_plan.py               # HPD point plan against the theta mapping of the paper
-python test_hpd_threshold.py          # linear above the HPD start power, HPD below, seed timeout
-python test_seed_precheck.py          # seed check with a resonator whose span misses the resonance
-python test_gui_hpd_start.py          # headless GUI test of the Sweep column, warning and seed dialog
-python test_hpd_end_to_end.py         # full HPD power sweep against SPD and the true value (about 2 min)
+python tests/run_all.py            # everything, about 2 min
+python tests/run_all.py 4port      # only the scripts with "4port" in the name
+python tests/test_hpd_plan.py      # one script, with its full output
 ```
 
-They need qcodes, PyQt5 and scipy. The GUI test runs with `QT_QPA_PLATFORM=offscreen`, so no display is needed.
+| Script | What it checks |
+|---|---|
+| `test_4port_driver.py` | S21 / S43 switch, port powers and segment sweep on a simulated E5080B and a 4-port PNA-X; the N5235A as before |
+| `test_4port_gui.py` | A full 4-port session in the real windows: first page, wideband, span, quality, power (SPD and HPD), temperature, analysis, loading from a database; then 2-port mode |
+| `test_hardware_scripts.py` | The two scripts of Section 11.2, run against the simulator |
+| `test_stock_driver_segment.py` | The stock QCoDeS driver fails in segment mode (the reason for our own driver) |
+| `test_driver_segment.py` | Extended driver: table, 64-bit stimulus, fallbacks |
+| `test_hpd_plan.py` | HPD point plan against the theta mapping of the paper |
+| `test_hpd_threshold.py` | Linear above the HPD start power, HPD below, seed timeout |
+| `test_seed_precheck.py` | Seed check with a resonator whose span misses the resonance |
+| `test_gui_hpd_start.py` | Sweep column, warning and seed window |
+| `test_hpd_end_to_end.py` | Full HPD power sweep against SPD and the true value |
 
-### 11.2 Checks on the real PNA
+They need qcodes, PyQt5 and scipy, but no display and no VISA library. They use temporary folders and their own settings file, so they do not change your settings or data. They are plain scripts, not pytest modules.
 
-Before the first HPD run on a new PNA or after a firmware update:
+### 11.2 Checks on the real VNA
+
+Before the first HPD run on a new VNA or after a firmware update:
 
 ```bash
-# Segment sweep / HPD check over a real resonance
-python -m tools.pna_segment_hw_test --address TCPIP0::<ip>::inst0::INSTR --fstart <Hz> --fstop <Hz> --power -20
-
 # Smoke test of the segment commands, no resonator needed
-python pna_segment_smoke_test.py --list        # list the VISA instruments
-python pna_segment_smoke_test.py --address TCPIP0::<ip>::inst0::INSTR
+python tests/hardware/pna_segment_smoke_test.py --list        # list the VISA instruments
+python tests/hardware/pna_segment_smoke_test.py --address TCPIP0::<ip>::inst0::INSTR
+
+# Segment sweep / HPD check over a real resonance
+python tests/hardware/pna_segment_hw_test.py --address TCPIP0::<ip>::inst0::INSTR --fstart <Hz> --fstop <Hz> --power -20
 ```
 
-`pna_segment_hw_test` also accepts `--points` (default 2001), `--ifbw` (default 100 Hz) and `--avg` (default 1). The smoke test reports PASS or FAIL for each step (linear sweep, segment table in one command, segment by segment, driver path with 64-bit stimulus, averaged segment sweep) and prints the PNA error queue when a step fails. Its log and trace files (`pna_segment_smoke_*.log.txt`, `*_traces.npz`) are written next to the script.
+On a 4-port VNA such as the E5080B, repeat both with `--trace S43`. `pna_segment_hw_test.py` also accepts `--points` (default 2001), `--ifbw` (default 100 Hz) and `--avg` (default 1). The smoke test reports PASS or FAIL for each step (selecting the S-parameter, linear sweep, segment table in one command, segment by segment, driver path with 64-bit stimulus, averaged segment sweep) and prints the error queue of the VNA when a step fails. Its log and trace files (`pna_segment_smoke_*.log.txt`, `*_traces.npz`) are written to `tests/hardware/results/`, where the results of our N5235A from October 2026 are kept as a reference.
 
 ---
 
@@ -582,12 +675,12 @@ Qres-measurement-platform/
 ├── calibration.py  utilities.py
 ├── Proteox.py                   # Oxford Proteox driver (oiDECS / DECS-VISA)
 ├── MercuryITC.py                # Oxford Teslatron driver (MercuryiTC)
-├── pna_segment_smoke_test.py    # Smoke test of PNA segment commands
 │
 ├── core/
 │   ├── settings.py              # Remembered settings (JSON) and factory defaults
 │   ├── theme.py                 # Light/dark themes and plot style
 │   ├── fridge.py                # Cryostat backends: Proteox, Teslatron, Manual
+│   ├── ports.py                 # 2-port / 4-port mode: S21 and S43 branches, chip names, labels
 │   ├── instrument_manager.py    # Owns cryostat + PNA + QCoDeS station + database, "busy" state
 │   ├── connect_workers.py       # Connection threads
 │   ├── control_workers.py       # Instrument control threads
@@ -596,7 +689,7 @@ Qres-measurement-platform/
 │   ├── fitting.py               # Circle fit wrapper, photon number
 │   ├── analysis_io.py           # Run loading, name parsing, CSV export
 │   ├── schedule_io.py           # Save/load power table configs
-│   └── drivers/keysight_pna.py  # N52xx driver with segment sweep (N5235A, N5245A)
+│   └── drivers/keysight_pna.py  # VNA driver with segment sweep (N5235A, N5245A, E5080B)
 │
 ├── windows/
 │   ├── welcome_window.py  connection_window.py  main_window.py
@@ -604,10 +697,13 @@ Qres-measurement-platform/
 │   ├── wideband_window.py  span_picker_window.py  quality_window.py
 │   ├── power_window.py  temperature_window.py  hpd_controls.py
 │   ├── analysis_window.py  tutorial_window.py  dialogs.py
-│   └── widgets/                 # spectrum_plot, span_plot, fit_plot, resonator_fit_view
+│   └── widgets/                 # spectrum_plot, span_plot, fit_plot, resonator_fit_view, qi_plot
 │
-├── tools/pna_segment_hw_test.py # Hardware check of segment sweep / HPD
-├── tests/                       # Simulated PNA and test scripts (Section 11)
+├── tests/                       # Section 11
+│   ├── run_all.py               # Runs every simulator test
+│   ├── test_*.py  harness.py  fake_pna.py
+│   ├── hardware/                # Checks on the real VNA, and their results
+│   └── archive/                 # hpd_seed_check.zip (older copy of the seed check files)
 └── docs/images/                 # Screenshots used in this README (keep this folder with README.md)
 ```
 
@@ -620,12 +716,16 @@ Qres-measurement-platform/
 | Problem | Cause and solution |
 |---|---|
 | `check_env.py` reports a missing fitter file | `circuit.py`, `circlefit.py`, `calibration.py` and `utilities.py` must be in the project root. |
+| The program crashes at startup, before any window opens | Possibly the PyQt5 version. Install PyQt5 5.15.11 (Section 3.1). |
 | Proteox does not connect | Check `decs_visa_path` in `Proteox.py` (Section 3.3). Close any DECS error popup, then confirm the dialog in QRes. |
 | Measurement buttons are grey | The PNA is not connected, or a measurement is running (the platform is "busy"). |
 | Sweep does not stop at once | **Stop** acts at the end of the present poll cycle (a fraction of a second). The PNA is then set to the safe state. |
 | Temperature shows `?mK` | The cryostat temperature could not be read. The run is still saved with this label. Check the cryostat connection. |
 | "noise/radius" warning in the power sweep | Low SNR; the fit may give a too high Qi, especially for HPD. Add averaging or lower the IF bandwidth for that power. |
-| "segment sweep unavailable" | The PNA refused the segment table for that power, so it was measured with linear points (`fallback_spd`). Run `tools/pna_segment_hw_test.py` to find the reason. Segment SCPI spelling can change with firmware; see `core/pna_segment.py`. |
+| "segment sweep unavailable" | The PNA refused the segment table for that power, so it was measured with linear points (`fallback_spd`). Run `tests/hardware/pna_segment_hw_test.py` to find the reason. Segment SCPI spelling can change with firmware; see `core/pna_segment.py`. |
+| "S43 needs a 4-port VNA" or a message about the number of ports | 4-port mode is selected, but the connected VNA has 2 ports. Go back to the first page and choose 2 ports. |
+| "The VNA channel has more traces" | Delete the other traces of channel 1 on the VNA. They are swept together with ours and can drive the ports of the other chip. |
+| "could not switch the trace to S43" | The VNA did not accept the S-parameter, so nothing was measured. Run the smoke test with `--trace S43` (Section 11.2). |
 | Very high Q with a small span | Near fr the HPD spacing is limited to 1 Hz. If the points do not fit in the span at 1 Hz, reduce the points or widen the span. |
 | Seed check window shows a resonator that cannot be ticked | Its fit failed or its circle is too small (Ql/\|Qc\| < 0.01). Check the span with **Edit freq/span…** or measure it again in step 3. |
 | Fit in the analysis looks wrong | Narrow the fit range around the resonance with the sliders, keep smoothing at 0, and check that the run has a real resonance. |

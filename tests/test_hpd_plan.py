@@ -1,6 +1,6 @@
 """Step 3: HPD plan — follows the paper's theta mapping over the full span."""
 import sys
-sys.path.insert(0, "..")
+import harness                      # paths, settings, temporary folder
 import numpy as np
 from core.pna_segment import (build_hpd_segments, hpd_frequencies, phase_uniformity,
                               _theta)

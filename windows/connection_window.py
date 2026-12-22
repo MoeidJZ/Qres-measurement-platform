@@ -29,7 +29,7 @@ from core.instrument_manager import instrument_manager
 from core.settings import settings
 from core.connect_workers import FridgeConnectWorker, PNAConnectWorker
 from windows.dialogs import AddressEditDialog, ProteoxConfirmDialog
-from core import theme
+from core import ports, theme
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +110,15 @@ class ConnectionWindow(QMainWindow):
         self.btn_connect_pna.clicked.connect(self._connect_pna)
         prow.addWidget(self.btn_connect_pna)
         pl.addLayout(prow)
+        if ports.four_port():
+            chips = "   ·   ".join(
+                f"{t} (ports {ports.ports_text(t)}): {ports.chip_name(t) or 'no name yet'}"
+                for t in ports.active_traces())
+            mode_txt = f"4-port mode   ·   {chips}"
+        else:
+            mode_txt = "2-port mode   ·   S21 (ports 1 → 2)"
+        self.lbl_ports = QLabel(mode_txt)
+        pl.addWidget(self.lbl_ports)
         note = QLabel("The platform opens without the PNA; measurement features "
                       "stay greyed out until it is connected.")
         note.setWordWrap(True)
@@ -246,7 +255,11 @@ class ConnectionWindow(QMainWindow):
         if ok:
             self.lbl_pna_status.setText("Status: ✓ connected")
             self.lbl_pna_status.setStyleSheet(f"color:{theme.hx('success')};")
-            self._log("✓ PNA connected.")
+            self._log(f"✓ PNA connected ({instrument_manager.pna_description()}).")
+            problem = instrument_manager.ports_problem()
+            if problem:
+                self._log("⚠ " + problem)
+                QMessageBox.warning(self, "Number of ports", problem)
             # Address changed vs stored default? Offer to persist.
             stored = settings.get("network.pna_address")
             if self._pna_address and self._pna_address != stored:

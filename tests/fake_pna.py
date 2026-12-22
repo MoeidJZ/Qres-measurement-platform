@@ -19,6 +19,17 @@ real instrument:
 * Unknown commands push a SCPI error onto ``SYST:ERR?``; unknown queries
   time out like a real instrument would.
 
+Models: N5235A (2 ports, default), any N52xx with 4 ports, and the ENA E5080B.
+For the E5080B only the commands its help file lists for that model are
+accepted: the trace commands are CALC:MEASure<n>..., while CALC:PAR:SEL,
+CALC:PAR:MOD:EXT, CALC:FORM, CALC:DATA? and SENS:X? give an error. This was
+written from the help pages; it has not been compared with a real E5080B.
+
+With 4 ports the trace can be S21 or S43. Ports 3 and 4 have their own chip
+(``resonator43``), and each source port has its own power unless the port
+powers are coupled, so a forgotten coupling shows up as a wrong power.
+``sweep_log`` records (S-parameter, source power, output on) of every sweep.
+
 The device under test is a notch resonator following Eq. (1) of
 Baity et al., PRR 6, 013329 (2024), with a power-dependent (TLS-like) Qi,
 complex background a·exp(iα − 2πifτ), Gaussian background noise σn that
@@ -102,7 +113,17 @@ class FakePNAHandle:
     """Minimal pyvisa MessageBasedResource look-alike backed by a SCPI emulator."""
 
     def __init__(self, resonator: Optional[Resonator] = None, options: str = "216",
-                 seed: int = 1, min_freq=10e6, max_freq=50e9, max_points=100003):
+                 seed: int = 1, min_freq=10e6, max_freq=50e9, max_points=100003,
+                 model: str = "N5235A", resonator43: Optional[Resonator] = None):
+        self.model = model
+        self.nports = 4 if resonator43 is not None else 2
+        self.ena = model.startswith("E5080")
+        self.res43 = resonator43
+        self.sparam = "S21"
+        self.extra_traces: List[str] = []      # e.g. ["S11"]: more traces in the channel
+        self.port_power = {p: -15.0 for p in range(1, self.nports + 1)}
+        self.coupled = True
+        self.sweep_log: List[tuple] = []
         self.visalib = SimVisaLibrary()
         self.resource_name = "TCPIP0::fake-pna::inst0::INSTR"
         self.timeout = 10000
@@ -119,7 +140,6 @@ class FakePNAHandle:
         self.sweep_type = "LIN"
         self.sweep_mode = "CONT"
         self._pending_hold = 0
-        self.power = -15.0
         self.ifbw = 1e3
         self.aver = False
         self.aver_count = 1
@@ -139,6 +159,11 @@ class FakePNAHandle:
         self.sweeps = 0
         self.closed = False
         self.session = None
+
+    @property
+    def power(self) -> float:
+        """Power of the source port of the present S-parameter."""
+        return self.port_power[int(self.sparam[2])]
 
     # ---------------- pyvisa-ish surface ----------------
     def close(self):
@@ -233,8 +258,13 @@ class FakePNAHandle:
     def _acquire(self):
         f = self._stimulus()
         navg = self.aver_count if self.aver else 1
-        self._z = self.res.s21(f, self.power, self.ifbw, navg, self.rng)
+        if self.sparam in ("S21", "S43"):
+            res = self.res if self.sparam == "S21" else self.res43
+            self._z = res.s21(f, self.power, self.ifbw, navg, self.rng)
+        else:                               # nothing connected this way: noise only
+            self._z = 1e-5 * (self.rng.normal(size=f.size) + 1j * self.rng.normal(size=f.size))
         self.sweeps += 1
+        self.sweep_log.append((self.sparam, self.power, self.output))
 
     def _formatted(self):
         if self._z is None:
@@ -282,9 +312,49 @@ class FakePNAHandle:
             if query:
                 raise VisaIOError(constants.StatusCode.error_timeout)
 
+        # ---- commands the E5080B does not have / has instead ----
+        if self.ena:
+            if head.rstrip("?") in ("CALC:PAR:SEL", "CALC:PAR:MOD:EXT", "CALC:FORM", "CALC:DATA",
+                                    "SENS:X", "SENS:X:VAL", "CALC:X", "CALC:X:VAL",
+                                    "CALC:CORR:EDEL:TIME"):
+                return unknown()
+            if head == "SYST:MEAS:CAT?":
+                return '"' + ",".join(str(i + 1) for i in range(1 + len(self.extra_traces))) + '"'
+            if head == "SYST:MEAS:NUMB?":
+                return "+1"
+            m = re.match(r"^SYST:MEAS(\d*):NAME\?$", head)
+            if m:
+                return f'"CH1_S11_{m.group(1) or 1}"'
+            m = re.match(r"^CALC:MEAS(\d*):(.+)$", head)
+            if m:
+                n, sub = int(m.group(1) or 1), m.group(2)
+                if n != 1:
+                    if sub == "PAR?" and n - 2 < len(self.extra_traces):
+                        return f'"{self.extra_traces[n - 2]}"'
+                    return unknown()
+                if sub == "PAR":
+                    return self._set_sparam(arg)
+                if sub == "PAR?":
+                    return f'"{self.sparam}"'
+                if sub == "FORM":
+                    self.calc_form = arg.upper().strip(); return
+                if sub == "FORM?":
+                    return self.calc_form
+                if sub == "DATA:FDATA?":
+                    return self._block(self._formatted())
+                if sub.rstrip("?") == "CORR:EDEL:TIME":
+                    if sub.endswith("?"):
+                        return f"{self.edelay:+.6E}"
+                    self.edelay = self._num(arg); return
+                if sub == "X?":
+                    return self._block(self._stimulus())
+                return unknown()
+        elif head.startswith(("CALC:MEAS", "SYST:MEAS")):
+            return unknown()
+
         # ---- common ----
         if head == "*IDN?":
-            return "Keysight Technologies,N5235A,MY12345678,A.10.49.08"
+            return f"Keysight Technologies,{self.model},MY12345678,A.10.49.08"
         if head == "*OPT?":
             return f'"{self.options}"'
         if head in ("*CLS",):
@@ -320,10 +390,29 @@ class FakePNAHandle:
             if head.endswith("?"):
                 return "1" if self.output else "0"
             self.output = self._bool(arg); return
-        if re.match(r"^SOUR(CE)?\d?:POW(ER)?\d?\??$", head):
+        if head in ("SOUR:POW:COUP", "SOUR:POW:COUP?"):
             if head.endswith("?"):
-                return f"{self.power:+.6E}"
-            self.power = round(self._num(arg), 2); return
+                return "1" if self.coupled else "0"
+            self.coupled = self._bool(arg)
+            if self.coupled:
+                self.port_power = dict.fromkeys(self.port_power, self.port_power[1])
+            return
+        m = re.match(r"^SOUR(?:CE)?\d?:POW(?:ER)?(\d?)\??$", head)
+        if m:
+            port = int(m.group(1) or 1)
+            if port > self.nports:
+                self._err(-114, f"Header suffix out of range;{cmd}")
+                if query:
+                    raise VisaIOError(constants.StatusCode.error_timeout)
+                return
+            if head.endswith("?"):
+                return f"{self.port_power[port]:+.6E}"
+            v = round(self._num(arg), 2)
+            if self.coupled:
+                self.port_power = dict.fromkeys(self.port_power, v)
+            else:
+                self.port_power[port] = v
+            return
         # ---- sense basics ----
         simple = {
             "SENS:BAND": "ifbw", "SENS:BWID": "ifbw",
@@ -416,11 +505,13 @@ class FakePNAHandle:
                 return f"+{self.mnum}"
             self.mnum = int(self._num(arg)); return
         if head == "CALC:PAR:CAT:EXT?":
-            return '"CH1_S21_1,S21"'
+            items = [("CH1_S21_1", self.sparam)] + [
+                (f"CH1_{p}_{i + 2}", p) for i, p in enumerate(self.extra_traces)]
+            return '"' + ",".join(f"{n},{p}" for n, p in items) + '"'
         if head in ("CALC:PAR:SEL",):
             return
         if head == "CALC:PAR:MOD:EXT":
-            return
+            return self._set_sparam(arg)
         if hq == "CALC:FORM":
             if head.endswith("?"):
                 return self.calc_form
@@ -435,6 +526,14 @@ class FakePNAHandle:
         if m:
             return self._segment(m.group(1), m.group(2), arg, head, query, unknown)
         unknown()
+
+    def _set_sparam(self, arg):
+        p = arg.strip().strip('"').upper()
+        if not re.fullmatch(r"S[1-9][1-9]", p) or max(int(p[1]), int(p[2])) > self.nports:
+            self._err(202, "Parameter not valid")
+            return
+        self.sparam = p
+        self._z = None
 
     def _segment(self, num, sub, arg, head, query, unknown):
         n = int(num) if num else 1

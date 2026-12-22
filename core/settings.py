@@ -83,6 +83,7 @@ FACTORY_DEFAULTS: Dict[str, Any] = {
         "last_fridge": "",          # "proteox" | "teslatron" | "other"
         "last_db_path": "",
         "sample_name": "",
+        "num_ports": 2,             # 2 (S21) or 4 (S21 and S43), see core/ports.py
         "export_dir": "",           # analysis export folder (per-db, see analysis window)
         "export_base_name": "",
     },
@@ -108,6 +109,9 @@ FACTORY_DEFAULTS: Dict[str, Any] = {
         "inline_attenuation_db": 80,  # for measurement-name labelling
     },
     "wideband": {
+        "chip_name": "",             # chip on ports 1 -> 2 (S21)
+        "chip_name_s43": "",         # chip on ports 3 -> 4 (S43), 4-port mode only
+        "measure": "both",           # 4-port mode: "both" | "S21" | "S43"
         "wait_for_ref_temp": False,
         "ref_temp_name": "",         # set per fridge, e.g. "Mixing Chamber"
         "ref_temp_target_k": 0.015,  # 15 mK proteox default; 1.5 K teslatron

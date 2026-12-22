@@ -41,8 +41,9 @@ from windows.hpd_controls import (
     HPDStartControls, SeedDialogHost, SWEEP_COL, confirm_hpd_run,
     setup_sweep_column, update_sweep_column,
 )
+from windows.widgets.qi_plot import log_error_bars, setup_qi_plot
 from core import analysis_io as aio
-from core import theme
+from core import ports, theme
 
 logger = logging.getLogger(__name__)
 pg.setConfigOptions(antialias=True, background=None, foreground="#cdd6f4")
@@ -71,7 +72,7 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
         self._rebuild_chip_filter(); self._rebuild_sched_targets(); self._refresh_res_list()
 
     def _res_key(self, r):
-        return f"{r.get('chip') or ''}|{r['num']}"
+        return ports.res_key(r)
 
     def _rebuild_sched_targets(self):
         cur = self.cmb_sched_target.currentData()
@@ -79,9 +80,8 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
         self.cmb_sched_target.clear()
         self.cmb_sched_target.addItem("All resonators", "__all__")
         for r in self._resonators:
-            chip = r.get("chip") or ""
-            label = f"{chip}_Res{r['num']}" if chip else f"Res {r['num']}"
-            self.cmb_sched_target.addItem(f"Only {label}", self._res_key(r))
+            self.cmb_sched_target.addItem(f"Only {ports.short_label(r, self._resonators)}",
+                                          self._res_key(r))
         idx = self.cmb_sched_target.findData(cur) if cur else 0
         self.cmb_sched_target.setCurrentIndex(idx if idx >= 0 else 0)
         self.cmb_sched_target.blockSignals(False)
@@ -96,22 +96,16 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
         self._fill_table(sched)
 
     def _res_label(self, r):
-        chip = r.get("chip") or ""
         span_khz = abs(float(r["fstop_hz"]) - float(r["fstart_hz"])) / 1e3
-        head = f"{chip}_Res{r['num']}" if chip else f"Res {r['num']}"
+        head = ports.short_label(r, self._resonators)
         return f"{head}  {r.get('fr', r['center_hz'])/1e9:.6f} GHz · span={span_khz:.1f} kHz"
 
     def _rebuild_chip_filter(self):
-        chips = []
-        for r in self._resonators:
-            c = r.get("chip") or ""
-            if c not in chips:
-                chips.append(c)
         cur = self.cmb_chip.currentText() if hasattr(self, "cmb_chip") else ""
         self.cmb_chip.blockSignals(True)
         self.cmb_chip.clear(); self.cmb_chip.addItem("All chips")
-        for c in chips:
-            self.cmb_chip.addItem(c if c else "(unnamed)")
+        for text, chip in ports.chip_filter_items(self._resonators):
+            self.cmb_chip.addItem(text, chip)
         idx = self.cmb_chip.findText(cur)
         self.cmb_chip.setCurrentIndex(idx if idx >= 0 else 0)
         self.cmb_chip.blockSignals(False)
@@ -119,8 +113,7 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
     def _chip_filter(self):
         if self.cmb_chip.currentIndex() <= 0:
             return None
-        txt = self.cmb_chip.currentText()
-        return "" if txt == "(unnamed)" else txt
+        return self.cmb_chip.currentData() or ""
 
     def _refresh_res_list(self):
         flt = self._chip_filter()
@@ -129,6 +122,8 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
         self.res_list.blockSignals(True); self.res_list.clear()
         for r in self._res_visible:
             it = QListWidgetItem(self._res_label(r))
+            if r.get("trace"):
+                it.setToolTip(f"Chip {r.get('chip') or '(unnamed)'}, {r['trace']}")
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if r.get("_checked", True) else Qt.Unchecked)
             self.res_list.addItem(it)
@@ -144,7 +139,6 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
         if not (dlg.exec_() and dlg.result_value):
             return
         db_path, run_ids = dlg.result_value
-        used = {r["num"] for r in self._resonators if r.get("num") is not None}
         added = 0
         for rid in run_ids:
             try:
@@ -155,19 +149,18 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
             if not fit.get("ok"):
                 self._log(f"⚠ run {rid}: auto-fit failed; refine it on the Quality page first.")
                 continue
-            num = base.get("num")
-            if num is None or num in used:
-                num = (max(used) + 1) if used else 1
-            used.add(num)
+            chip = base.get("chip") or ""
+            num = ports.next_free_num(base.get("num"), chip, self._resonators)
             r = {"num": num, "center_hz": base["center_hz"],
                  "fstart_hz": base["fstart_hz"], "fstop_hz": base["fstop_hz"],
                  "span_mhz": base["span_mhz"], "fr": fit["fr"], "Qi": fit["Qi"],
                  "Ql": fit["Ql"], "theta0": fit.get("theta0", 0.0)}
-            r["chip"] = base.get("chip") or (base.get("name","").split("_Res")[0]
-                                             if "_Res" in base.get("name","") else "")
+            r["chip"] = chip
             r["_checked"] = True
+            ports.tag_loaded(r, base.get("s_parameter"))
             self._resonators.append(r); added += 1
-        self._rebuild_chip_filter(); self._refresh_res_list()
+        self._resonators.sort(key=lambda r: r.get("trace") or "")    # S21 first, then S43
+        self._rebuild_chip_filter(); self._rebuild_sched_targets(); self._refresh_res_list()
         self._log(f"Loaded {added} resonator(s) from database.")
 
     # ------------------------------------------------------------------
@@ -313,9 +306,7 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
         R.addWidget(self.lbl_temp)
         R.addWidget(QLabel("Qi vs power (one curve per resonator · temperature)"))
         self.qi_plot = pg.PlotWidget()
-        self.qi_plot.setLabel("bottom", "PNA power", units="dBm")
-        self.qi_plot.setLabel("left", "Qi"); self.qi_plot.setLogMode(x=False, y=True)
-        self.qi_plot.showGrid(x=True, y=True, alpha=0.3); self.qi_plot.addLegend()
+        setup_qi_plot(self.qi_plot)
         R.addWidget(self.qi_plot, 1)
         split.addWidget(right); split.setStretchFactor(1, 1)
 
@@ -496,7 +487,7 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
         if not (dlg.exec_() and dlg.result_value):
             return
         for r in self._resonators:
-            nv = dlg.result_value.get(r.get("num"))
+            nv = dlg.result_value.get(ports.res_key(r))
             if not nv:
                 continue
             center = float(nv["center_hz"]); span_hz = float(nv["span_hz"])
@@ -520,6 +511,8 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
         if instrument_manager.busy:
             return
         resonators = self._checked_resonators()
+        if any(r.get("trace") == "S43" for r in resonators) and instrument_manager.ports_problem():
+            self._log("✗ " + instrument_manager.ports_problem()); return
         self._schedules[self._sched_target] = self._schedule()
         schedule = self._schedules.get("__all__") or self._schedule()
         temps = self._temps_k()
@@ -590,11 +583,16 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
                               + ("—" if math.isnan(t_k) else format_temp_label(t_k)))
 
     def _on_point(self, d):
-        key = f"Res {d['num']} @ {d.get('t_label','')}"
+        t_label = d.get("t_label", "")
+        key = f"{ports.res_key(d)} @ {t_label}"
+        several = len({r.get("chip") or "" for r in self._resonators}) > 1
+        name = (ports.short_label(d, self._resonators) if d.get("trace") or several
+                else f"Res {d['num']}")
         if key not in self._curves:
             idx = len(self._curves)
             c = self.qi_plot.plot([], [], pen=pg.mkPen(self._color(idx), width=2),
-                                  symbol='o', symbolSize=6, symbolBrush=self._color(idx), name=key)
+                                  symbol="t" if d.get("trace") == "S43" else "o", symbolSize=6,
+                                  symbolBrush=self._color(idx), name=f"{name} @ {t_label}")
             eb = pg.ErrorBarItem(x=np.array([]), y=np.array([]),
                                  top=np.array([]), bottom=np.array([]),
                                  pen=pg.mkPen(self._color(idx), width=1), beam=0.0)
@@ -611,11 +609,11 @@ class TemperatureWindow(SeedDialogHost, QMainWindow):
             es = np.array(self._curves[key]["errs"])[order]
             es = np.clip(es, 0.0, ys * 0.9)   # cap whisker so a huge fit error can't rescale the log axis
             self._curves[key]["curve"].setData(xs, ys)
-            self._curves[key]["eb"].setData(x=xs, y=ys, top=es, bottom=es, beam=0.0)
+            self._curves[key]["eb"].setData(x=xs, beam=0.0, **log_error_bars(ys, es))
         sweep = ""
         if d.get("mode") == "hpd":
             sweep = " [HPD]" if d.get("sweep") == "hpd" else " [linear]"
-        self.lbl_temp.setText(f"{d.get('t_label','')} · Res {d['num']} @ {d['power_dbm']:g} dBm{sweep} "
+        self.lbl_temp.setText(f"{t_label} · {name} @ {d['power_dbm']:g} dBm{sweep} "
                               + (f"Qi={format_q(qi)}±{format_q(qe)}" if d.get("fit_ok") else "(fit failed)"))
 
     def _on_finished(self, results):

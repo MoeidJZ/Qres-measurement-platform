@@ -30,6 +30,8 @@ from PyQt5.QtWidgets import (
     QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from core import ports
+
 SWEEP_COL = 3
 
 
@@ -296,6 +298,7 @@ class HPDSeedCheckDialog(QDialog):
             return
         it = self.items[row]
         self.pl_circle.clear(); self.pl_mag.clear()
+        self.pl_mag.setTitle(f"|{ports.trace_of(it)}|")
         fc = 0.5 * (it.get("fstart_hz", 0) + it.get("fstop_hz", 0))
         if it.get("f_hz") is not None:
             self.pl_mag.plot(np.asarray(it["f_hz"]) - fc, np.asarray(it["mag_db"]),
@@ -385,6 +388,8 @@ class SeedDialogHost:
 
     def _show_seed_dialog(self, worker, info):
         self._close_seed_dialog("replaced")
+        self._seed_names = {it["key"]: it["label"] for it in info.get("items", [])
+                            if it.get("trace")}          # 4-port mode: S21-Res 1, S43-Res 1
         dlg = HPDSeedCheckDialog(info, self)
         dlg.answered.connect(worker.answer_seed)
         dlg.answered.connect(self._log_seed_answer)
@@ -401,9 +406,10 @@ class SeedDialogHost:
             self._log("  Seed check: abort run.")
             return
         use = d.get("use", {})
-        hpd = [k.split("|")[-1] for k, v in use.items() if v]
+        names = getattr(self, "_seed_names", {})
+        hpd = [names.get(k) or k.split("|")[-1] for k, v in use.items() if v]
         self._log(f"  Seed check: HPD for {len(hpd)} resonator(s)"
-                  + (f" (Res {', '.join(hpd)})" if hpd else "")
+                  + (f" ({'' if names else 'Res '}{', '.join(hpd)})" if hpd else "")
                   + f", linear for {len(use) - len(hpd)}.")
 
     def _close_seed_dialog(self, reason=""):

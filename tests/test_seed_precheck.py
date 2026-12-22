@@ -3,7 +3,7 @@ Up-front HPD seed check (PowerWorker / TemperatureWorker), simulated N5235A.
 Three resonators: two fine, one whose span misses the resonance (seed fit fails).
 """
 import sys, threading, time, warnings
-sys.path.insert(0, "..")
+import harness                      # paths, settings, temporary folder
 warnings.filterwarnings("ignore")
 from PyQt5.QtCore import Qt, QCoreApplication
 from qcodes import Station
@@ -18,7 +18,7 @@ def check(c, m):
     global ok; print(("  PASS " if c else "  FAIL ") + m); ok &= bool(c)
 
 app = QCoreApplication.instance() or QCoreApplication([])
-initialise_or_create_database_at("/tmp/claude-0/precheck.db")
+initialise_or_create_database_at(harness.tmp("precheck.db"))
 res = Resonator(kerr_hz_0dbm=120e3)
 lw = res.fr / res.Ql(0)
 

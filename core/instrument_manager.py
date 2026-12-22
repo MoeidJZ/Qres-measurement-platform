@@ -21,9 +21,10 @@ PNA driver
 ----------
 The PNA is driven by the project's own copy of the QCoDeS N52xx driver,
 ``core/drivers/keysight_pna.py``, which adds segment-sweep support (needed by
-HPD) and a 64-bit stimulus read-back. The model class is chosen from *IDN?:
-PNA-X models (N5241/2/4/5/7) use KeysightN5245A, everything else (e.g. the
-PNA-L N5235A) uses KeysightN5235A.
+HPD) and a 64-bit stimulus read-back. The model class is chosen from *IDN? by
+``open_vna``: the ENA E5080B uses KeysightE5080B, PNA-X models (N5241/2/4/5/7)
+use KeysightN5245A, everything else (e.g. the PNA-L N5235A) uses
+KeysightN5235A.
 """
 
 from __future__ import annotations
@@ -31,12 +32,11 @@ from __future__ import annotations
 import logging
 from typing import Callable, List, Optional
 
+from core import ports
 from core.settings import settings
 from core.fridge import FridgeBackend, make_fridge
 
 logger = logging.getLogger(__name__)
-
-_PNA_X_MODELS = ("N5241", "N5242", "N5244", "N5245", "N5247", "N5249")
 
 
 class InstrumentManager:
@@ -112,7 +112,7 @@ class InstrumentManager:
 
     def connect_pna(self, address: Optional[str] = None):
         import qcodes as qc
-        from core.drivers.keysight_pna import KeysightN5235A, KeysightN5245A
+        from core.drivers.keysight_pna import open_vna
 
         address = address or settings.get("network.pna_address")
 
@@ -128,15 +128,7 @@ class InstrumentManager:
             except Exception:
                 pass
 
-        pna = KeysightN5235A("pna", address)
-        try:
-            model = str(pna.IDN().get("model") or "")
-        except Exception:
-            model = ""
-        if model.upper().startswith(_PNA_X_MODELS):
-            pna.close()
-            pna = KeysightN5245A("pna", address)
-        self.pna = pna
+        self.pna = open_vna("pna", address)
         self._patch_pna_quirks(self.pna)
         return self.pna
 
@@ -157,7 +149,8 @@ class InstrumentManager:
             False: False, True: True,
         }
         for name in ("averages_enabled", "output", "rf_output",
-                     "averaging_enabled", "sweep_mode_hold", "segment_arbitrary"):
+                     "averaging_enabled", "sweep_mode_hold", "segment_arbitrary",
+                     "power_coupled"):
             p = getattr(pna, name, None)
             if p is None:
                 continue
@@ -169,6 +162,26 @@ class InstrumentManager:
 
     def pna_connected(self) -> bool:
         return self.pna is not None
+
+    def pna_description(self) -> str:
+        """e.g. 'E5080B, 4 ports' ('' when not connected)."""
+        if self.pna is None:
+            return ""
+        try:
+            model = str(self.pna.IDN().get("model") or "VNA")
+        except Exception:
+            model = "VNA"
+        n = getattr(self.pna, "nports", None)
+        return f"{model}, {n} ports" if n else model
+
+    def ports_problem(self) -> Optional[str]:
+        """Message if 4-port mode is selected but the connected VNA has 2 ports."""
+        n = getattr(self.pna, "nports", None)
+        if self.pna is not None and ports.four_port() and n is not None and n < 4:
+            return (f"4-port mode is selected, but the connected VNA has {n} ports. "
+                    "Only the S21 chip can be measured. Go back to the first page to "
+                    "choose 2 ports, or connect a 4-port VNA.")
+        return None
 
     # ------------------------------------------------------------------
     # IP / address override with optional permanent save

@@ -12,6 +12,11 @@ Step 1 of the measurement workflow: the wideband scan.
 * The result renders in an embedded pyqtgraph plot: hover reads the exact
   frequency, click toggles resonance picks. "Confirm picks" hands the chosen
   frequencies to the span picker (Phase 5).
+
+4-port mode: the window has two chip names (S21 and S43). "Run sweep" measures
+the S21 chip, then the S43 chip (or only one of them, see "Measure"). Each
+branch has its own tab above the plot with its own trace and its own picks, and
+"Confirm picks" sends the resonances of both chips to the span picker.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ import logging
 from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox,
     QLabel, QDoubleSpinBox, QSpinBox, QCheckBox, QComboBox, QPushButton,
-    QTextEdit, QSplitter, QLineEdit, QMessageBox,
+    QTextEdit, QSplitter, QLineEdit, QMessageBox, QTabBar,
 )
 from PyQt5.QtCore import Qt, pyqtSignal
 
@@ -29,10 +34,11 @@ from core.instrument_manager import instrument_manager
 from core.settings import settings
 from core.measure_workers import WidebandWorker, format_temp_label
 from windows.widgets.spectrum_plot import SpectrumPlot
-from core import theme
+from core import ports, theme
 
 logger = logging.getLogger(__name__)
 MAX_POINTS = 100001
+MEASURE = [("both", "S21, then S43"), ("S21", "S21 only"), ("S43", "S43 only")]
 
 
 class WidebandWindow(QMainWindow):
@@ -43,8 +49,17 @@ class WidebandWindow(QMainWindow):
         super().__init__(parent)
         self.setWindowTitle("1 · Wideband Scan")
         self.setMinimumSize(1040, 700)
+        if ports.four_port():
+            self.resize(1200, 900)          # two more rows on the left
         self._worker = None
         self._last_result = {}
+        self._four = ports.four_port()
+        # 4-port mode: one result and one pick list per branch
+        self._results = {}          # trace -> result dict of the worker
+        self._picks = {}            # trace -> picked frequencies (Hz)
+        self._sent = {}             # trace -> what was last confirmed
+        self._view = "S21"          # branch shown in the plot
+        self._filling = False       # plot is being filled, ignore its pick signals
         self._build_ui()
         self._load_defaults()
         instrument_manager.on_busy_changed(self._on_busy)
@@ -64,12 +79,28 @@ class WidebandWindow(QMainWindow):
         L = QVBoxLayout(left)
         L.setContentsMargins(12, 12, 12, 12)
 
-        chipgrp = QGroupBox("Chip / sample  (required)")
+        chipgrp = QGroupBox("Chips  (required, two different names)" if self._four
+                            else "Chip / sample  (required)")
         cg = QGridLayout(chipgrp)
         self.le_chip = QLineEdit()
         self.le_chip.setPlaceholderText("e.g. TaCN14_A  — set before scanning; change it for another chip")
         self.le_chip.setText(str(settings.get("wideband.chip_name", "") or ""))
-        cg.addWidget(QLabel("Chip name"), 0, 0); cg.addWidget(self.le_chip, 0, 1)
+        cg.addWidget(QLabel("S21 chip (1 → 2)" if self._four else "Chip name"), 0, 0)
+        cg.addWidget(self.le_chip, 0, 1)
+        self.le_chips = {"S21": self.le_chip}
+        if self._four:
+            le43 = QLineEdit(ports.chip_name("S43"))
+            le43.setPlaceholderText("e.g. TaCN14_B  — the chip on ports 3 and 4")
+            cg.addWidget(QLabel("S43 chip (3 → 4)"), 1, 0); cg.addWidget(le43, 1, 1)
+            self.le_chips["S43"] = le43
+            self.cmb_measure = QComboBox()
+            for key, text in MEASURE:
+                self.cmb_measure.addItem(text, key)
+            i = self.cmb_measure.findData(settings.get("wideband.measure", "both"))
+            self.cmb_measure.setCurrentIndex(max(i, 0))
+            cg.addWidget(QLabel("Measure"), 2, 0); cg.addWidget(self.cmb_measure, 2, 1)
+            for t, le in self.le_chips.items():
+                le.editingFinished.connect(lambda t=t: self._chip_edited(t))
         L.addWidget(chipgrp)
 
         grp = QGroupBox("Sweep parameters")
@@ -151,6 +182,17 @@ class WidebandWindow(QMainWindow):
         right = QWidget()
         R = QVBoxLayout(right)
         R.setContentsMargins(12, 12, 12, 12)
+        self.tabs = QTabBar()
+        self.tabs.setVisible(self._four)
+        if self._four:
+            for t in ports.active_traces():
+                self.tabs.setTabData(self.tabs.addTab(t), t)
+            self.tabs.currentChanged.connect(
+                lambda i: self._show_branch(self.tabs.tabData(i)))
+            self.tabs.setStyleSheet(
+                f"QTabBar::tab:selected {{ background-color:{theme.hx('accent')}; "
+                f"color:{theme.hx('accent_text')}; font-weight:bold; }}")
+            R.addWidget(self.tabs)
         self.plot = SpectrumPlot(allow_picking=True)
         self.plot.picksChanged.connect(self._on_picks_changed)
         R.addWidget(self.plot, 1)
@@ -171,6 +213,61 @@ class WidebandWindow(QMainWindow):
         split.setStretchFactor(1, 1)
 
         self.statusBar().showMessage("Idle")
+        if self._four:
+            self._update_tabs()
+
+    # ------------------------------------------------------------------
+    # 4-port mode: one tab per branch
+    # ------------------------------------------------------------------
+
+    def _chip_of(self, trace: str) -> str:
+        return self.le_chips[trace].text().strip()
+
+    def _chip_edited(self, trace: str):
+        ports.set_chip_name(trace, self._chip_of(trace))
+        self._update_tabs()
+
+    def _update_tabs(self):
+        for i in range(self.tabs.count()):
+            t = self.tabs.tabData(i)
+            n = len(self._picks.get(t, []))
+            state = f"{n} picks" if t in self._results else "no scan"
+            self.tabs.setTabText(i, f"{t} · {self._chip_of(t) or 'no name'}  ({state})")
+
+    def _show_branch(self, trace: str):
+        """Show the scan and the picks of one branch."""
+        self._view = trace
+        res = self._results.get(trace)
+        picks = list(self._picks.get(trace, []))
+        self._filling = True
+        try:
+            self.plot.set_trace_name(trace)
+            self.plot.set_data(res["freq_ghz"] if res else [], res["mag_db"] if res else [])
+            self.plot.set_title(res.get("meas_name", "") if res else f"{trace}: no scan yet")
+            if picks:
+                self.plot.set_picks_hz(picks)
+        finally:
+            self._filling = False
+        i = next(i for i in range(self.tabs.count()) if self.tabs.tabData(i) == trace)
+        if self.tabs.currentIndex() != i:
+            self.tabs.blockSignals(True); self.tabs.setCurrentIndex(i); self.tabs.blockSignals(False)
+        self._on_picks_changed(picks)
+
+    def _store_result(self, trace: str, result: dict):
+        """New scan of a branch: its old picks no longer apply."""
+        self._results[trace] = result
+        self._picks[trace] = []
+        # don't pull the user away from the other chip while picking there
+        if trace == self._view or self._view not in self._results:
+            self._show_branch(trace)
+        else:
+            self._update_tabs()
+            self._log(f"The {trace} scan is ready — open its tab above the plot.")
+
+    def _picked_total(self) -> int:
+        if self._four:
+            return sum(len(v) for v in self._picks.values())
+        return len(self.plot.picked_frequencies_hz())
 
     # ------------------------------------------------------------------
 
@@ -225,6 +322,8 @@ class WidebandWindow(QMainWindow):
             "trace": "S21",
             "sample_name": instrument_manager.sample_name,
             "chip": self.le_chip.text().strip(),
+            "branches": ([{"trace": t, "chip": self._chip_of(t)} for t in self._selected_traces()]
+                         if self._four else None),
             "inline_attenuation_db": settings.get("pna.inline_attenuation_db", 80),
             "ref_wait": self.chk_wait.isChecked(),
             "ref_label": self.cmb_ref.currentText(),
@@ -232,6 +331,23 @@ class WidebandWindow(QMainWindow):
             "ref_margin": 1.0,
             "poll_interval_s": self.sp_poll.value() * 60,
         }
+
+    def _selected_traces(self):
+        m = self.cmb_measure.currentData()
+        return ports.active_traces() if m == "both" else [m]
+
+    def _names_ok(self, needed) -> bool:
+        """Check the chip names (4-port mode): filled where needed, and different."""
+        names = {t: self._chip_of(t) for t in ports.active_traces()
+                 if t in needed or self._chip_of(t)}
+        problem = ports.chip_names_problem(names)
+        if problem:
+            QMessageBox.warning(self, "Chip names", problem)
+            return False
+        for t in names:
+            ports.set_chip_name(t, names[t])
+        self._update_tabs()
+        return True
 
     def _persist(self, p):
         settings.remember("pna", {
@@ -256,17 +372,29 @@ class WidebandWindow(QMainWindow):
         if instrument_manager.busy:
             self._log("Another measurement is running.")
             return
-        if not self.le_chip.text().strip():
-            QMessageBox.warning(self, "Chip name required",
-                                "Enter a chip / sample name before scanning. "
-                                "It labels every resonator and run for this chip.")
-            self.le_chip.setFocus()
-            return
-        settings.set("wideband.chip_name", self.le_chip.text().strip())
+        if self._four:
+            traces = self._selected_traces()
+            if not self._names_ok(traces):
+                return
+            problem = instrument_manager.ports_problem()
+            if problem and "S43" in traces:
+                QMessageBox.warning(self, "Number of ports", problem)
+                return
+            settings.set("wideband.measure", self.cmb_measure.currentData())
+        else:
+            if not self.le_chip.text().strip():
+                QMessageBox.warning(self, "Chip name required",
+                                    "Enter a chip / sample name before scanning. "
+                                    "It labels every resonator and run for this chip.")
+                self.le_chip.setFocus()
+                return
+            settings.set("wideband.chip_name", self.le_chip.text().strip())
         p = self._collect_params()
         p["ref_wait"] = wait   # 'Wait & run' -> True, 'Run sweep' -> False
         self._persist(p)
-        self._log("Starting wideband sweep…")
+        self._log("Starting wideband sweep…" if not self._four else
+                  "Starting wideband sweep: " + ", then ".join(
+                      f"{b['trace']} ({b['chip']})" for b in p["branches"]) + "…")
         instrument_manager.set_busy(True)
         self.btn_run.setEnabled(False); self.btn_wait.setEnabled(False)
         self.btn_now.setEnabled(wait); self.btn_stop.setEnabled(True)
@@ -275,6 +403,7 @@ class WidebandWindow(QMainWindow):
         self._worker.temperature_update.connect(self._on_temp)
         self._worker.countdown.connect(self._on_countdown)
         self._worker.sweep_data.connect(self._on_data)
+        self._worker.branch_finished.connect(self._on_branch_finished)
         self._worker.finished.connect(self._on_finished)
         self._worker.aborted.connect(self._on_aborted)
         self._worker.error.connect(self._on_error)
@@ -307,9 +436,18 @@ class WidebandWindow(QMainWindow):
         self.statusBar().showMessage(f"Next reference check in {m:d}m {s:02d}s")
 
     def _on_data(self, freq_ghz, mag_db):
-        self.plot.set_data(freq_ghz, mag_db)
+        if not self._four:                  # 4-port: see _on_branch_finished
+            self.plot.set_data(freq_ghz, mag_db)
+
+    def _on_branch_finished(self, result: dict):
+        if self._four:
+            self._store_result(result["trace"], result)
 
     def _on_finished(self, result: dict):
+        if self._four:
+            self._log("✓ Done. Click the trace to pick resonances; each chip has its own tab.")
+            self._reset_buttons()
+            return
         self._last_result = result
         self.plot.set_data(result["freq_ghz"], result["mag_db"])
         self.plot.set_title(result.get("meas_name", ""))
@@ -333,6 +471,9 @@ class WidebandWindow(QMainWindow):
         except Exception as e:
             self._log(f"✗ Could not load run {rid}: {e}"); return
         freq = ld["freq"]; mag = ld["mag"][0]
+        if self._four:
+            self._load_into_branch(db_path, rid, ld)
+            return
         self._last_result = {
             "freq_ghz": freq / 1e9, "mag_db": mag, "run_id": rid,
             "meas_name": ld["name"], "temp_k": float("nan"),
@@ -341,6 +482,24 @@ class WidebandWindow(QMainWindow):
         self.plot.set_data(freq / 1e9, mag)
         self.plot.set_title(ld["name"])
         self._log(f"Loaded wideband run #{rid} ({ld['name']}). "
+                  "Click the trace to pick resonances, then Confirm → Span picker.")
+
+    def _load_into_branch(self, db_path, rid, ld):
+        """4-port mode: put a saved scan on the branch its chip is on."""
+        from core import analysis_io as aio
+        chip = aio.chip_from_name(ld["name"])
+        stored = aio.run_sparameters(db_path).get(int(rid))
+        known = {self._chip_of(t).lower(): t for t in ports.active_traces() if self._chip_of(t)}
+        trace = known.get(chip.lower()) or (stored if stored in ports.BRANCHES else self._view)
+        if chip and chip != self._chip_of(trace):
+            self.le_chips[trace].setText(chip)
+            ports.set_chip_name(trace, chip)
+        self._view = trace
+        self._store_result(trace, {
+            "trace": trace, "chip": chip, "freq_ghz": ld["freq"] / 1e9, "mag_db": ld["mag"][0],
+            "run_id": rid, "meas_name": ld["name"], "temp_k": float("nan"),
+            "sample_name": instrument_manager.sample_name})
+        self._log(f"Loaded wideband run #{rid} ({ld['name']}) as the {trace} chip. "
                   "Click the trace to pick resonances, then Confirm → Span picker.")
 
     def _on_error(self, tb: str):
@@ -356,10 +515,52 @@ class WidebandWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_picks_changed(self, freqs_hz):
-        self.lbl_picks.setText(f"Picks: {len(freqs_hz)}")
-        self.btn_confirm.setEnabled(len(freqs_hz) > 0 and not instrument_manager.busy)
+        if self._filling:
+            return
+        if self._four:
+            self._picks[self._view] = list(freqs_hz)
+            self._update_tabs()
+            self.lbl_picks.setText("Picks: " + "   ".join(
+                f"{t} {len(self._picks.get(t, []))}" for t in ports.active_traces()))
+        else:
+            self.lbl_picks.setText(f"Picks: {len(freqs_hz)}")
+        self.btn_confirm.setEnabled(self._picked_total() > 0 and not instrument_manager.busy)
+
+    def _confirm_branches(self):
+        """4-port mode: send the picks of both chips (only what changed) to the span picker."""
+        traces = [t for t in ports.active_traces() if self._picks.get(t)]
+        if not traces or not self._names_ok(traces):
+            return
+        for t in traces:
+            scanned, now = self._results[t].get("chip") or "", self._chip_of(t)
+            if scanned and scanned != now:
+                if QMessageBox.question(
+                        self, "Chip name changed",
+                        f"The {t} scan was measured as '{scanned}', but the name is now "
+                        f"'{now}'.\n\nUse '{now}' for its resonators?",
+                        QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
+                    return
+        new = {t: (self._chip_of(t), self._results[t].get("run_id"), tuple(self._picks[t]))
+               for t in traces}
+        changed = [t for t in traces if self._sent.get(t) != new[t]] or traces
+        branches = [{"trace": t, "chip": self._chip_of(t), "picks_hz": list(self._picks[t]),
+                     "freq_ghz": self._results[t]["freq_ghz"],
+                     "mag_db": self._results[t]["mag_db"]} for t in changed]
+        self._sent.update({t: new[t] for t in changed})
+        freqs = [f for b in branches for f in b["picks_hz"]]
+        settings.set("resonator_picks_hz", freqs)
+        self.picksConfirmed.emit(freqs, {"branches": branches})
+        for b in branches:
+            self._log(f"Confirmed {len(b['picks_hz'])} resonance(s) on {b['trace']} "
+                      f"(chip '{b['chip']}'). → Span picker.")
+        for t in ports.active_traces():
+            if t in self._results and not self._picks.get(t):
+                self._log(f"⚠ No resonance picked on {t} ({self._chip_of(t)}).")
 
     def _confirm(self):
+        if self._four:
+            self._confirm_branches()
+            return
         freqs = self.plot.picked_frequencies_hz()
         if not freqs:
             return
@@ -382,7 +583,7 @@ class WidebandWindow(QMainWindow):
             w.setEnabled(not busy and instrument_manager.pna_connected())
         self.btn_load.setEnabled(not busy)
         self.btn_confirm.setEnabled(
-            not busy and len(self.plot.picked_frequencies_hz()) > 0)
+            not busy and self._picked_total() > 0)
 
     def _log(self, msg: str):
         self.log.append(msg)

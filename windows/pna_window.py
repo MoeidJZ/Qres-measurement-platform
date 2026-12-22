@@ -28,11 +28,12 @@ from PyQt5.QtWidgets import (
 from core.instrument_manager import instrument_manager
 from core.settings import settings
 from core.control_workers import PNAReadWorker, PNAWriteWorker, PNASafeStateWorker
-from core import theme
+from core import ports, theme
 
 logger = logging.getLogger(__name__)
 
 TRACES = ["S21", "S11", "S12", "S22"]
+TRACES_34 = ["S43", "S33", "S34", "S44"]      # added in 4-port mode
 MAX_POINTS = 100001
 
 
@@ -77,7 +78,8 @@ class PNAWindow(QMainWindow):
         grid.addWidget(QLabel("IF bandwidth"), r, 2); grid.addWidget(self.sp_ifbw, r, 3); r += 1
 
         self.sp_power = QDoubleSpinBox(); self.sp_power.setRange(-90, 30); self.sp_power.setDecimals(2); self.sp_power.setSuffix(" dBm")
-        self.cmb_trace = QComboBox(); self.cmb_trace.addItems(TRACES)
+        self.cmb_trace = QComboBox(); self.cmb_trace.addItems(
+            TRACES + (TRACES_34 if ports.four_port() else []))
         grid.addWidget(QLabel("Power"), r, 0); grid.addWidget(self.sp_power, r, 1)
         grid.addWidget(QLabel("Trace"), r, 2); grid.addWidget(self.cmb_trace, r, 3); r += 1
         layout.addWidget(grp)

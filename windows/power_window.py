@@ -43,7 +43,9 @@ from windows.hpd_controls import (
     HPDStartControls, SeedDialogHost, SWEEP_COL, confirm_hpd_run,
     setup_sweep_column, update_sweep_column,
 )
+from windows.widgets.qi_plot import log_error_bars, setup_qi_plot
 from core import analysis_io as aio
+from core import ports
 
 logger = logging.getLogger(__name__)
 pg.setConfigOptions(antialias=True, background=None, foreground="#cdd6f4")
@@ -62,7 +64,7 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         self._sched_target = "__all__"
         self._worker = None
         self._seed_dlg = None
-        self._curves: Dict[int, Dict] = {}   # num -> {'powers':[], 'qis':[], 'curve':PlotDataItem}
+        self._curves: Dict[str, Dict] = {}   # resonator key -> {'powers':[], 'qis':[], 'curve':PlotDataItem}
         self._build_ui()
         instrument_manager.on_busy_changed(self._on_busy)
 
@@ -76,7 +78,7 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         self._refresh_res_list()
 
     def _res_key(self, r):
-        return f"{r.get('chip') or ''}|{r['num']}"
+        return ports.res_key(r)
 
     def _rebuild_sched_targets(self):
         cur = self.cmb_sched_target.currentData()
@@ -84,9 +86,8 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         self.cmb_sched_target.clear()
         self.cmb_sched_target.addItem("All resonators", "__all__")
         for r in self._resonators:
-            chip = r.get("chip") or ""
-            label = f"{chip}_Res{r['num']}" if chip else f"Res {r['num']}"
-            self.cmb_sched_target.addItem(f"Only {label}", self._res_key(r))
+            self.cmb_sched_target.addItem(f"Only {ports.short_label(r, self._resonators)}",
+                                          self._res_key(r))
         idx = self.cmb_sched_target.findData(cur) if cur else 0
         self.cmb_sched_target.setCurrentIndex(idx if idx >= 0 else 0)
         self.cmb_sched_target.blockSignals(False)
@@ -102,23 +103,17 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         self._fill_table(sched)
 
     def _res_label(self, r):
-        chip = r.get("chip") or ""
         span_khz = abs(float(r["fstop_hz"]) - float(r["fstart_hz"])) / 1e3
-        head = f"{chip}_Res{r['num']}" if chip else f"Res {r['num']}"
+        head = ports.short_label(r, self._resonators)
         return (f"{head}  {r.get('fr', r['center_hz'])/1e9:.6f} GHz "
                 f"· Qi={format_q(r.get('Qi'))}  · span={span_khz:.1f} kHz")
 
     def _rebuild_chip_filter(self):
-        chips = []
-        for r in self._resonators:
-            c = r.get("chip") or ""
-            if c not in chips:
-                chips.append(c)
         cur = self.cmb_chip.currentText() if hasattr(self, "cmb_chip") else ""
         self.cmb_chip.blockSignals(True)
         self.cmb_chip.clear(); self.cmb_chip.addItem("All chips")
-        for c in chips:
-            self.cmb_chip.addItem(c if c else "(unnamed)")
+        for text, chip in ports.chip_filter_items(self._resonators):
+            self.cmb_chip.addItem(text, chip)
         idx = self.cmb_chip.findText(cur)
         self.cmb_chip.setCurrentIndex(idx if idx >= 0 else 0)
         self.cmb_chip.blockSignals(False)
@@ -126,8 +121,7 @@ class PowerWindow(SeedDialogHost, QMainWindow):
     def _chip_filter(self):
         if self.cmb_chip.currentIndex() <= 0:
             return None
-        txt = self.cmb_chip.currentText()
-        return "" if txt == "(unnamed)" else txt
+        return self.cmb_chip.currentData() or ""
 
     def _refresh_res_list(self):
         flt = self._chip_filter()
@@ -137,6 +131,8 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         self.res_list.clear()
         for r in self._res_visible:
             it = QListWidgetItem(self._res_label(r))
+            if r.get("trace"):
+                it.setToolTip(f"Chip {r.get('chip') or '(unnamed)'}, {r['trace']}")
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if r.get("_checked", True) else Qt.Unchecked)
             self.res_list.addItem(it)
@@ -152,7 +148,6 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         if not (dlg.exec_() and dlg.result_value):
             return
         db_path, run_ids = dlg.result_value
-        used = {r["num"] for r in self._resonators if r.get("num") is not None}
         added = 0
         for rid in run_ids:
             try:
@@ -163,19 +158,17 @@ class PowerWindow(SeedDialogHost, QMainWindow):
             if not fit.get("ok"):
                 self._log(f"⚠ run {rid}: auto-fit failed; refine it on the Quality page first.")
                 continue
-            num = base.get("num")
-            if num is None or num in used:
-                num = (max(used) + 1) if used else 1
-            used.add(num)
-            chip = base.get("chip") or (base.get("name","").split("_Res")[0]
-                                        if "_Res" in base.get("name","") else "")
+            chip = base.get("chip") or ""
+            num = ports.next_free_num(base.get("num"), chip, self._resonators)
             r = {"num": num, "chip": chip, "_checked": True,
                  "center_hz": base["center_hz"],
                  "fstart_hz": base["fstart_hz"], "fstop_hz": base["fstop_hz"],
                  "span_mhz": base["span_mhz"], "fr": fit["fr"], "Qi": fit["Qi"],
                  "Ql": fit["Ql"], "theta0": fit.get("theta0", 0.0)}
+            ports.tag_loaded(r, base.get("s_parameter"))
             self._resonators.append(r); added += 1
-        self._rebuild_chip_filter(); self._refresh_res_list()
+        self._resonators.sort(key=lambda r: r.get("trace") or "")    # S21 first, then S43
+        self._rebuild_chip_filter(); self._rebuild_sched_targets(); self._refresh_res_list()
         self._log(f"Loaded {added} resonator(s) from database.")
 
     # ------------------------------------------------------------------
@@ -280,11 +273,7 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         right = QWidget(); R = QVBoxLayout(right); R.setContentsMargins(10, 10, 10, 10)
         R.addWidget(QLabel("Internal quality factor vs power (live)"))
         self.qi_plot = pg.PlotWidget()
-        self.qi_plot.setLabel("bottom", "PNA power", units="dBm")
-        self.qi_plot.setLabel("left", "Qi")
-        self.qi_plot.setLogMode(x=False, y=True)
-        self.qi_plot.showGrid(x=True, y=True, alpha=0.3)
-        self.qi_plot.addLegend()
+        setup_qi_plot(self.qi_plot)
         R.addWidget(self.qi_plot, 1)
         b2 = QHBoxLayout(); b2.addStretch()
         self.btn_cont = QPushButton("Continue  →  Temperature-dependent")
@@ -433,7 +422,7 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         if not (dlg.exec_() and dlg.result_value):
             return
         for r in self._resonators:
-            nv = dlg.result_value.get(r.get("num"))
+            nv = dlg.result_value.get(ports.res_key(r))
             if not nv:
                 continue
             center = float(nv["center_hz"]); span_hz = float(nv["span_hz"])
@@ -456,6 +445,8 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         if instrument_manager.busy:
             return
         resonators = self._checked_resonators()
+        if any(r.get("trace") == "S43" for r in resonators) and instrument_manager.ports_problem():
+            self._log("✗ " + instrument_manager.ports_problem()); return
         # persist the current table under the active target, then resolve schedules
         self._schedules[self._sched_target] = self._schedule()
         default = self._schedules.get("__all__") or self._schedule()
@@ -496,7 +487,7 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         self._worker = PowerWorker(instrument_manager, resonators, params)
         self._worker.progress.connect(self._log)
         self._worker.point_measured.connect(self._on_point)
-        self._worker.res_finished.connect(lambda d: self._log(f"✓ Res {d['num']} done."))
+        self._worker.res_finished.connect(lambda d: self._log(f"✓ {ports.log_label(d)} done."))
         self._worker.finished.connect(self._on_finished)
         self._worker.error.connect(self._on_error)
         self._connect_seed_dialog(self._worker)
@@ -511,32 +502,43 @@ class PowerWindow(SeedDialogHost, QMainWindow):
                    "#94e2d5", "#fab387", "#74c7ec"]
         return palette[num % len(palette)]
 
+    def _curve_style(self, d):
+        """(colour, symbol, legend text) of a new curve. S43 curves have triangles."""
+        if d.get("trace"):
+            return (self._color(len(self._curves)), "t" if d["trace"] == "S43" else "o",
+                    ports.short_label(d, self._resonators))
+        several = len({r.get("chip") or "" for r in self._resonators}) > 1
+        return (self._color(len(self._curves) if several else d["num"]), "o",
+                ports.short_label(d) if several else f"Res {d['num']}")
+
     def _on_point(self, d: dict):
-        num = d["num"]; pw = d["power_dbm"]; qi = d.get("Qi"); qe = d.get("Qi_err")
-        if num not in self._curves:
-            c = self.qi_plot.plot([], [], pen=pg.mkPen(self._color(num), width=2),
-                                  symbol='o', symbolSize=6,
-                                  symbolBrush=self._color(num), name=f"Res {num}")
+        key = ports.res_key(d); name = ports.log_label(d)
+        pw = d["power_dbm"]; qi = d.get("Qi"); qe = d.get("Qi_err")
+        if key not in self._curves:
+            color, symbol, legend = self._curve_style(d)
+            c = self.qi_plot.plot([], [], pen=pg.mkPen(color, width=2),
+                                  symbol=symbol, symbolSize=7 if symbol != 'o' else 6,
+                                  symbolBrush=color, name=legend)
             eb = pg.ErrorBarItem(x=np.array([]), y=np.array([]),
                                  top=np.array([]), bottom=np.array([]),
-                                 pen=pg.mkPen(self._color(num), width=1), beam=0.0)
+                                 pen=pg.mkPen(color, width=1), beam=0.0)
             self.qi_plot.addItem(eb)
-            self._curves[num] = {"powers": [], "qis": [], "errs": [], "curve": c, "eb": eb}
+            self._curves[key] = {"powers": [], "qis": [], "errs": [], "curve": c, "eb": eb}
         if d.get("fit_ok") and qi and 1e2 <= qi <= 1e10:
-            self._curves[num]["powers"].append(pw)
-            self._curves[num]["qis"].append(qi)
-            self._curves[num]["errs"].append(qe if (qe and np.isfinite(qe)) else 0.0)
-            order = np.argsort(self._curves[num]["powers"])
-            xs = np.array(self._curves[num]["powers"])[order]
-            ys = np.array(self._curves[num]["qis"])[order]
-            es = np.array(self._curves[num]["errs"])[order]
+            self._curves[key]["powers"].append(pw)
+            self._curves[key]["qis"].append(qi)
+            self._curves[key]["errs"].append(qe if (qe and np.isfinite(qe)) else 0.0)
+            order = np.argsort(self._curves[key]["powers"])
+            xs = np.array(self._curves[key]["powers"])[order]
+            ys = np.array(self._curves[key]["qis"])[order]
+            es = np.array(self._curves[key]["errs"])[order]
             # A poorly conditioned circle fit can report an enormous Qi error
             # (e.g. 1e27). On a log axis that whisker would rescale the whole
             # plot and hide the real points, so cap it for display (the true
             # value is still printed in the log below).
             es = np.clip(es, 0.0, ys * 0.9)
-            self._curves[num]["curve"].setData(xs, ys)
-            self._curves[num]["eb"].setData(x=xs, y=ys, top=es, bottom=es, beam=0.0)
+            self._curves[key]["curve"].setData(xs, ys)
+            self._curves[key]["eb"].setData(x=xs, beam=0.0, **log_error_bars(ys, es))
         tag = ""
         if d.get("mode") == "hpd":
             tag += " [HPD]" if d.get("sweep") == "hpd" else " [linear]"
@@ -544,7 +546,7 @@ class PowerWindow(SeedDialogHost, QMainWindow):
         tag += " (SPD fallback)" if d.get("fallback_spd") else ""
         qitxt = (f"Qi={format_q(qi)}±{format_q(qe)}{tag}"
                  if d.get("fit_ok") else f"fit failed{tag}")
-        self._log(f"  Res {num} @ {pw:g} dBm: " + qitxt)
+        self._log(f"  {name} @ {pw:g} dBm: " + qitxt)
 
     def _on_finished(self, results):
         self._close_seed_dialog("finished")

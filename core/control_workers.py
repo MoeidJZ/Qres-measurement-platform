@@ -97,7 +97,10 @@ class PNAWriteWorker(QThread):
             p = self.pna
             d = self.params
             if "trace" in d:
-                p.trace(d["trace"])
+                if "3" in d["trace"] or "4" in d["trace"]:
+                    p.select_branch(d["trace"])      # 4-port VNA: also couples the port powers
+                else:
+                    p.trace(d["trace"])
             if "avg_enabled" in d:
                 p.averages_enabled(int(bool(d["avg_enabled"])))
             if "averages" in d:

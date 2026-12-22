@@ -3,7 +3,7 @@ Step 5: full HPD power sweep through measure_resonator_hpd, on the simulated
 N5235A, compared with the existing SPD routine and with the true Qi.
 """
 import sys, threading, warnings
-sys.path.insert(0, "..")
+import harness                      # paths, settings, temporary folder
 warnings.filterwarnings("ignore")
 import numpy as np
 from qcodes import Station
@@ -31,7 +31,7 @@ def load_hpd(ds):
     pw = np.asarray(pdata["mag"]["power"], float)
     return pw[:, 0], freq, mag
 
-initialise_or_create_database_at("/tmp/claude-0/hpd_e2e.db")
+initialise_or_create_database_at(harness.tmp("hpd_e2e.db"))
 res = Resonator(sigma_fr=0.0)
 lw_hi = res.fr / res.Ql(0)
 SPAN = 40 * lw_hi                       # user's chosen span: 40 linewidths at high power
@@ -94,7 +94,7 @@ pna.close()
 # ---- statistics: HPD vs SPD vs truth ---------------------------------------
 print("\n  Qi relative error, mean |err| over 6 noise realisations")
 print(f"  {'P (dBm)':>8} {'true Qi':>9} {'SPD |err|':>10} {'HPD |err|':>10} {'SPD σQi/Qi':>11} {'HPD σQi/Qi':>11}")
-errs = {"spd": {}, "hpd": {}}; sig = {"spd": {}, "hpd": {}}
+errs = {"spd": {}, "hpd": {}}; sig = {"spd": {}, "hpd": {}}; signed = {"spd": {}, "hpd": {}}
 for seed in range(6):
     for mode in ("spd", "hpd"):
         _, pts_m, _, _, p_ = run(mode, 100 + seed)
@@ -102,6 +102,7 @@ for seed in range(6):
         for p in pts_m:
             P = p["power_dbm"]; q = p["Qi"]; t = res.Qi(P)
             errs[mode].setdefault(P, []).append(abs(q - t) / t if q else np.nan)
+            signed[mode].setdefault(P, []).append((q - t) / t if q else np.nan)
             sig[mode].setdefault(P, []).append((p["Qi_err"] or np.nan) / q if q else np.nan)
 better = 0
 for P, _, _ in sorted(schedule, reverse=True):
@@ -114,9 +115,11 @@ good = [P for P, _, _ in schedule
         if res.noise_ref * 10 ** (-P / 20) / (res.Ql(P) / (2 * res.absQc)) < 0.1]
 check(all(np.nanmean(errs["hpd"][P]) < np.nanmean(errs["spd"][P]) for P in good),
       f"HPD true error below SPD at every power with noise/radius < 0.1 ({good} dBm)")
-check(all(np.nanmean(errs["hpd"][P]) > np.nanmean(errs["spd"][P])
-          for P in (-50, -60)),
-      "(known limit) at noise/radius ≈ 0.2–0.6 HPD's Qi is biased high — warned below")
+# median of the signed error: one failed SPD fit at -60 dBm would dominate a mean |error|
+bias = {m: {P: float(np.nanmedian(signed[m][P])) for P in (-50, -60)} for m in signed}
+check(all(bias["hpd"][P] > 0.03 and bias["hpd"][P] > bias["spd"][P] for P in (-50, -60)),
+      "(known limit) at noise/radius ≈ 0.2–0.6 HPD's Qi is biased high — warned below: "
+      + ", ".join(f"{P} dBm HPD {bias['hpd'][P]:+.0%}, SPD {bias['spd'][P]:+.0%}" for P in (-50, -60)))
 
 # ---- robustness ------------------------------------------------------------
 # no Ql seed in the resonator dict -> one seeding linear sweep

@@ -36,6 +36,7 @@ class SpectrumPlot(QWidget):
         self._freq_ghz: Optional[np.ndarray] = None
         self._mag_db: Optional[np.ndarray] = None
         self._picked_idx: List[int] = []
+        self._trace = "S21"
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -82,8 +83,13 @@ class SpectrumPlot(QWidget):
         self._picked_idx = []
         self._refresh_picks()
 
+    def set_trace_name(self, trace: str):
+        """S-parameter shown on the axis and in the readout ("S21" or "S43")."""
+        self._trace = trace or "S21"
+        self.plot.setLabel("left", f"|{self._trace}|", units="dB")
+
     def set_title(self, text: str):
-        self.plot.setTitle(text, color="#cdd6f4", size="10pt")
+        self.plot.setTitle(text, color=theme.hx("text"), size="10pt")
 
     # ------------------------------------------------------------------
 
@@ -108,7 +114,7 @@ class SpectrumPlot(QWidget):
         self.vline.setPos(fx)
         self.hline.setPos(fy)
         self.readout.setText(
-            f"f = {fx*1e9:,.0f} Hz  ({fx:.6f} GHz)    |S21| = {fy:.2f} dB"
+            f"f = {fx*1e9:,.0f} Hz  ({fx:.6f} GHz)    |{self._trace}| = {fy:.2f} dB"
             f"    picks: {len(self._picked_idx)}")
 
     def _on_click(self, evt):

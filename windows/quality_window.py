@@ -20,6 +20,10 @@ Points (after a warning). Confirmed resonators are never touched.
 
 Continue → Power-dependent stays disabled until every resonator is Confirmed or
 Ignored (deleted ones removed), with at least one Confirmed.
+
+4-port mode: the resonators of both chips are in one list, S21-Res 1 … first and
+S43-Res 1 … after them; the Chip filter shows one chip only. One "Run quality
+sweep" measures all shown resonators, each on its own port pair.
 """
 
 from __future__ import annotations
@@ -42,7 +46,7 @@ from core.fitting import fit_notch, s21_from_mag_phase, format_q
 from windows.widgets.resonator_fit_view import ResonatorFitView
 from windows.dialogs import QualityRunPicker
 from core import analysis_io as aio
-from core import theme
+from core import ports, theme
 
 logger = logging.getLogger(__name__)
 
@@ -76,9 +80,42 @@ class QualityWindow(QMainWindow):
             d = dict(r); d["state"] = "unmeasured"; d["fit"] = None
             d.setdefault("chip", "")
             d.setdefault("span_mhz", abs(d["fstop_hz"] - d["fstart_hz"]) / 1e6)
+            if d.get("trace") and self._merge_known(d):
+                continue
             self._res.append(d)
+        self._sort_branches()
         self._rebuild_chip_filter()
         self._refresh_list(); self._update_gate()
+
+    def _merge_known(self, d: Dict) -> bool:
+        """
+        4-port mode. The span picker holds both chips, so confirming the second
+        chip sends the first one again. True if ``d`` is a resonator already in
+        the list (its data are kept unless the span changed). A different
+        resonance with a number that is taken gets the next free number.
+        """
+        for r in self._res:
+            if (r.get("chip") or "") != d["chip"] or r.get("trace") != d["trace"]:
+                continue
+            if not (d["fstart_hz"] <= r["center_hz"] <= d["fstop_hz"]):
+                continue
+            if abs(r["fstart_hz"] - d["fstart_hz"]) > 1 or abs(r["fstop_hz"] - d["fstop_hz"]) > 1:
+                if r.get("state") == "confirmed":
+                    self._log(f"{self._label(r)} is already confirmed; its span is unchanged "
+                              "(use Re-measure to change it).")
+                    return True
+                for k in ("center_hz", "fstart_hz", "fstop_hz", "span_mhz"):
+                    r[k] = d[k]
+                for k in ("f_hz", "mag_db", "phase_deg", "z"):
+                    r.pop(k, None)
+                r["state"], r["fit"] = "unmeasured", None
+            return True
+        d["num"] = self._assign_num(d["chip"], d.get("num"))
+        return False
+
+    def _sort_branches(self):
+        """4-port mode: S21 resonators first, then S43 (stable; no effect in 2-port mode)."""
+        self._res.sort(key=lambda r: r.get("trace") or "")
 
     # ------------------------------------------------------------------
 
@@ -172,16 +209,11 @@ class QualityWindow(QMainWindow):
         return (max(used) + 1) if used else 1
 
     def _rebuild_chip_filter(self):
-        chips = []
-        for r in self._res:
-            c = r.get("chip") or ""
-            if c not in chips:
-                chips.append(c)
         cur = self.cmb_chip.currentText()
         self.cmb_chip.blockSignals(True)
         self.cmb_chip.clear(); self.cmb_chip.addItem("All chips")
-        for c in chips:
-            self.cmb_chip.addItem(c if c else "(unnamed)")
+        for text, chip in ports.chip_filter_items(self._res):
+            self.cmb_chip.addItem(text, chip)
         idx = self.cmb_chip.findText(cur)
         self.cmb_chip.setCurrentIndex(idx if idx >= 0 else 0)
         self.cmb_chip.blockSignals(False)
@@ -190,12 +222,14 @@ class QualityWindow(QMainWindow):
         """Return the chip string to show, or None for all chips."""
         if self.cmb_chip.currentIndex() <= 0:
             return None
-        txt = self.cmb_chip.currentText()
-        return "" if txt == "(unnamed)" else txt
+        return self.cmb_chip.currentData() or ""
 
     def _label(self, r):
-        chip = r.get("chip") or ""
-        return f"{chip}_Res{r['num']}" if chip else f"Res {r['num']}"
+        return ports.short_label(r, self._res)
+
+    def _title(self, r):
+        """Label for the header: in 4-port mode with the full chip name."""
+        return f"{ports.short_label(r)} · {r.get('chip')}" if r.get("trace") else self._label(r)
 
     # ------------------------------------------------------------------
     # list / state
@@ -244,21 +278,22 @@ class QualityWindow(QMainWindow):
         if r is None:
             return
         if r.get("f_hz") is None or not len(r["f_hz"]):
-            self.lbl_head.setText(f"{self._label(r)} — not measured yet.")
+            self.lbl_head.setText(f"{self._title(r)} — not measured yet.")
             self.lbl_metrics.setText(""); self.fitplot.set_data([], [], []); return
         self._show(r)
 
     def _show(self, r):
+        self.fitplot.set_trace_name(ports.trace_of(r))
         self.fitplot.set_data(r["f_hz"], r["mag_db"], r["phase_deg"])
         fit = r.get("fit") or {}
         self.fitplot.set_fit(fit)
         if fit.get("ok"):
-            self.lbl_head.setText(f"{self._label(r)} — fr = {fit['fr']/1e9:.6f} GHz  [{STATE_LABEL[r['state']]}]")
+            self.lbl_head.setText(f"{self._title(r)} — fr = {fit['fr']/1e9:.6f} GHz  [{STATE_LABEL[r['state']]}]")
             self.lbl_metrics.setText(
                 f"Qi = {format_q(fit['Qi'])}   Ql = {format_q(fit['Ql'])}   "
                 f"Qc = {format_q(fit['Qc'])}")
         else:
-            self.lbl_head.setText(f"{self._label(r)} — press Run fit (drag the window to the resonance if needed).")
+            self.lbl_head.setText(f"{self._title(r)} — press Run fit (drag the window to the resonance if needed).")
             self.lbl_metrics.setText(fit.get("error", "") if fit else "")
 
     # ------------------------------------------------------------------
@@ -341,6 +376,8 @@ class QualityWindow(QMainWindow):
             return
         if not subset:
             self._log("Nothing to measure."); return
+        if any(r.get("trace") == "S43" for r in subset) and instrument_manager.ports_problem():
+            self._log("✗ " + instrument_manager.ports_problem()); return
         settings.remember("quality", {
             "assess_power_dbm": self.sp_power.value(), "assess_if_bw": self.sp_ifbw.value(),
             "assess_averages": self.sp_avg.value(), "points": self.sp_points.value()})
@@ -451,7 +488,7 @@ class QualityWindow(QMainWindow):
         pool = self._free_nums.setdefault(chip, [])
         if num is not None and num not in pool:
             pool.append(num); pool.sort()
-        self._log(f"{chip + '_' if chip else ''}Res{num} deleted from workflow; number freed. (Run kept in DB.)")
+        self._log(f"{self._label(r)} deleted from workflow; number freed. (Run kept in DB.)")
         self._rebuild_chip_filter(); self._refresh_list()
         self.lbl_head.setText("Select a resonator."); self.lbl_metrics.setText("")
         self.fitplot.set_data([], [], [])
@@ -479,11 +516,13 @@ class QualityWindow(QMainWindow):
                     self._log(f"✗ run {rid}: {e}"); continue
                 chip = res.get("chip") or self._chip_from_name(res.get("name", ""))
                 res["chip"] = chip
+                ports.tag_loaded(res, res.get("s_parameter"))
                 res["num"] = self._assign_num(chip, res.get("num"))
                 res["z"] = s21_from_mag_phase(res["mag_db"], res["phase_deg"])
                 res["fit"] = fit_notch(res["f_hz"], res["z"])
                 res["state"] = "fitted" if res["fit"].get("ok") else "measured"
                 self._res.append(res); added += 1
+            self._sort_branches()
             self._log(f"Loaded {added} quality run(s) from database. "
                       "Select each, Run fit / adjust, then Confirm / Ignore / Delete.")
             self._rebuild_chip_filter(); self._refresh_list()
@@ -507,6 +546,8 @@ class QualityWindow(QMainWindow):
                 "Ql": float(fit["Ql"]) if fit.get("ok") else None,
                 "theta0": float(fit.get("theta0", 0.0)) if fit.get("ok") else 0.0,
             })
+            if r.get("trace"):
+                chosen[-1]["trace"] = r["trace"]
         if not chosen:
             return
         settings.set_list("power_resonators", chosen)

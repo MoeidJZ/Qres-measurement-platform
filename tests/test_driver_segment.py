@@ -1,6 +1,6 @@
 """Step 2: the extended driver in segment mode (simulated N5235A)."""
 import sys
-sys.path.insert(0, "..")
+import harness                      # paths, settings, temporary folder
 import numpy as np
 from qcodes.dataset import Measurement, initialise_or_create_database_at, load_or_create_experiment
 from qcodes import Station
@@ -51,7 +51,7 @@ sp = pna.magnitude.setpoints[0]
 check(sp is pna.stimulus_axis and np.allclose(sp(), truth), "SEGM: setpoints are the real stimulus")
 
 # saving through the QCoDeS dataset with the driver's own setpoints
-initialise_or_create_database_at("/tmp/claude-0/segtest.db")
+initialise_or_create_database_at(harness.tmp("segtest.db"))
 exp = load_or_create_experiment("segtest", sample_name="fake")
 st = Station(pna)
 meas = Measurement(exp=exp, station=st)
